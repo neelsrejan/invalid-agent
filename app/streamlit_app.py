@@ -108,6 +108,7 @@ def _apply_streamlit_secrets() -> None:
         "JIRA_API_TOKEN",
         "JIRA_TOKEN",
         "JIRA_PROJECT_KEY",
+        "JIRA_OWNER_PASSCODE",
         "OLLAMA_HOST",
         "MANUFACTURER_DISPLAY",
     )
@@ -162,6 +163,8 @@ def _init_state(ids: list[str]) -> None:
         st.session_state.jira_activity = []
     if "jira_creates" not in st.session_state:
         st.session_state.jira_creates = 0
+    if "jira_write_unlocked" not in st.session_state:
+        st.session_state.jira_write_unlocked = False
     st.session_state.unlocked_week = min(4, max(1, int(st.session_state.unlocked_week)))
     st.session_state.story_week = min(
         st.session_state.unlocked_week,
@@ -586,8 +589,35 @@ def _render_ticket(ticket_id: str, rows: list[tuple[Path, dict, str]]) -> None:
     _render_jira_activity()
 
 
-def _jira_configured() -> bool:
+def _jira_ready() -> bool:
     return bool(load_settings().jira_enabled)
+
+
+def _jira_write_allowed() -> bool:
+    """Write buttons stay off unless the owner passcode unlocked this session."""
+    settings = load_settings()
+    if not settings.jira_enabled or not str(settings.jira_owner_passcode or ""):
+        return False
+    return bool(st.session_state.get("jira_write_unlocked"))
+
+
+def _jira_configured() -> bool:
+    return _jira_write_allowed()
+
+
+def _unlock_jira_writes() -> None:
+    with checkout(_SRC):
+        from invalid_agent.integrations.jira import owner_passcode_matches
+
+    settings = load_settings()
+    expected = str(settings.jira_owner_passcode or "")
+    entered = str(st.session_state.get("jira-owner-passcode") or "")
+    if owner_passcode_matches(entered, expected):
+        st.session_state.jira_write_unlocked = True
+        st.session_state.jira_notice = ""
+        return
+    st.session_state.jira_write_unlocked = False
+    st.session_state.jira_notice = "That passcode did not match. Jira stays read-only."
 
 
 def _jira_board():
@@ -633,6 +663,9 @@ def _record_jira(result: dict, phrase: str) -> str:
         st.session_state.jira_keys[_jira_cache_id(ticket_id)] = key
     if result.get("action") == "rate-limited":
         limit = int(result.get("limit") or 25)
+        scope = str(result.get("scope") or "session")
+        if scope == "daily":
+            return f"Jira daily create limit is {limit}. No further issues were filed."
         return f"Jira create limit for this session is {limit}. No further issues were filed."
     if not result.get("ok"):
         return "Jira was not updated. The ticket stays in the app."
@@ -653,10 +686,21 @@ def _record_jira(result: dict, phrase: str) -> str:
 
 
 def _file_tickets(items: list[dict]) -> None:
+    if not _jira_write_allowed():
+        st.session_state.jira_notice = "Jira is read-only on the public demo. These tickets stay in the app."
+        return
     board = _jira_board()
     if board is None:
         st.session_state.jira_notice = "Jira isn't configured. These tickets stay in the app."
         return
+    try:
+        with st.spinner("Updating Jira…"):
+            _file_tickets_body(board, items)
+    except Exception:
+        st.session_state.jira_notice = "Jira was not updated. The ticket stays in the app."
+
+
+def _file_tickets_body(board, items: list[dict]) -> None:
     notes = []
     case_id = str(st.session_state.get("scenario_id") or "")
     for item in items:
@@ -740,9 +784,20 @@ def _ensure_filed(board, item: dict) -> dict:
 
 
 def _sync_drafts(view: dict) -> None:
+    if not _jira_write_allowed():
+        st.session_state.jira_notice = "Jira is read-only on the public demo. These tickets stay in the app."
+        return
     board = _jira_board()
     if board is None:
         return
+    try:
+        with st.spinner("Updating Jira…"):
+            _sync_drafts_body(board, view)
+    except Exception:
+        st.session_state.jira_notice = "Jira was not updated. The ticket stays in the app."
+
+
+def _sync_drafts_body(board, view: dict) -> None:
     notes = []
     causes = _cause_items(view)
     for item in _company_items(view):
@@ -775,9 +830,20 @@ def _sync_drafts(view: dict) -> None:
 
 
 def _sync_findings(view: dict) -> None:
+    if not _jira_write_allowed():
+        st.session_state.jira_notice = "Jira is read-only on the public demo. These tickets stay in the app."
+        return
     board = _jira_board()
     if board is None:
         return
+    try:
+        with st.spinner("Updating Jira…"):
+            _sync_findings_body(board, view)
+    except Exception:
+        st.session_state.jira_notice = "Jira was not updated. The ticket stays in the app."
+
+
+def _sync_findings_body(board, view: dict) -> None:
     notes = []
     for item in _cause_items(view):
         filed = _ensure_filed(board, item)
@@ -806,9 +872,20 @@ def _sync_findings(view: dict) -> None:
 
 
 def _sync_resolution(view: dict) -> None:
+    if not _jira_write_allowed():
+        st.session_state.jira_notice = "Jira is read-only on the public demo. These tickets stay in the app."
+        return
     board = _jira_board()
     if board is None:
         return
+    try:
+        with st.spinner("Updating Jira…"):
+            _sync_resolution_body(board, view)
+    except Exception:
+        st.session_state.jira_notice = "Jira was not updated. The ticket stays in the app."
+
+
+def _sync_resolution_body(board, view: dict) -> None:
     notes = []
     closeouts = {str(row.get("company") or ""): str(row.get("statement") or "") for row in (_held(view).get("closeouts") or [])}
     if not closeouts:
@@ -851,8 +928,8 @@ def _jira_sync_button(view: dict, step_id: str) -> None:
 
 
 def _render_jira_activity() -> None:
-    if _jira_configured():
-        notice = str(st.session_state.get("jira_notice") or "").strip()
+    notice = str(st.session_state.get("jira_notice") or "").strip()
+    if _jira_write_allowed():
         if notice:
             st.success(notice)
         st.subheader("Jira activity")
@@ -863,7 +940,18 @@ def _render_jira_activity() -> None:
         for row in rows:
             st.markdown(f"- {row.get('action') or 'updated'}: [{row.get('key')}]({row.get('url')})")
         return
-    if not st.session_state.get("jira_notice"):
+    if _jira_ready():
+        st.caption("Jira is read-only on the public demo. Tickets stay in the app unless the owner unlocks writes.")
+        settings = load_settings()
+        if str(settings.jira_owner_passcode or "") and not st.session_state.get("jira_write_unlocked"):
+            st.text_input("Jira owner passcode", type="password", key="jira-owner-passcode")
+            if st.button("Unlock Jira writes", key="jira-unlock"):
+                _unlock_jira_writes()
+                st.rerun()
+        if notice:
+            st.info(notice)
+        return
+    if not notice:
         st.caption("Jira isn't configured. These tickets stay in the app.")
 
 

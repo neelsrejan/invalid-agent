@@ -5,8 +5,11 @@ import json
 from invalid_agent.config import load_settings
 from invalid_agent.integrations.jira import (
     CREATE_LIMIT,
+    DAILY_CREATE_LIMIT,
     EPIC_SUMMARY,
     TicketBoard,
+    clear_board_caches,
+    owner_passcode_matches,
     review_marker,
     ticket_label,
 )
@@ -159,9 +162,15 @@ class MemorySite:
         return [call for call in self.calls if call[0] == "POST" and call[1] == path]
 
 
-def _board(monkeypatch, site: MemorySite | None = None, limit: int = CREATE_LIMIT) -> tuple[TicketBoard, MemorySite]:
+def _board(
+    monkeypatch,
+    site: MemorySite | None = None,
+    limit: int = CREATE_LIMIT,
+    daily_limit: int = DAILY_CREATE_LIMIT,
+) -> tuple[TicketBoard, MemorySite]:
     site = site or MemorySite()
-    board = TicketBoard(_settings(monkeypatch), transport=site, create_limit=limit)
+    clear_board_caches()
+    board = TicketBoard(_settings(monkeypatch), transport=site, create_limit=limit, daily_limit=daily_limit)
     assert "super-secret-token" not in repr(board)
     return board, site
 
@@ -449,7 +458,83 @@ def test_api_error_is_returned_and_hides_the_token(monkeypatch):
 
 
 def test_missing_secrets_stay_disabled(monkeypatch):
-    for key in ("JIRA_BASE_URL", "JIRA_SITE", "JIRA_URL", "JIRA_EMAIL", "JIRA_API_TOKEN", "JIRA_TOKEN"):
+    for key in ("JIRA_BASE_URL", "JIRA_SITE", "JIRA_URL", "JIRA_EMAIL", "JIRA_API_TOKEN", "JIRA_TOKEN", "JIRA_OWNER_PASSCODE"):
         monkeypatch.delenv(key, raising=False)
     settings = load_settings()
     assert settings.jira_enabled is False
+
+
+def test_owner_passcode_compare_is_length_safe():
+    assert owner_passcode_matches("owner-pass", "owner-pass") is True
+    assert owner_passcode_matches("owner-pas", "owner-pass") is False
+    assert owner_passcode_matches("owner-pass", "") is False
+    assert owner_passcode_matches("", "owner-pass") is False
+
+
+def test_create_without_a_key_is_a_failure(monkeypatch):
+    site = MemorySite()
+    real_create = site._create
+
+    def empty(_fields):
+        real_create(_fields)
+        return {"id": "1", "key": ""}
+
+    site._create = empty
+    board, _site = _board(monkeypatch, site)
+    result = board.file_ticket(
+        ticket_id="W1-roche",
+        case_id="openfda_jje",
+        summary="W1 (Independent review to Roche): Data alert: field validity issue above 1%",
+        description="evidence",
+        creates_used=0,
+    )
+    assert result["ok"] is False
+    assert result["error"] == "RuntimeError"
+    assert "no issue key" in result["detail"]
+    assert result["creates"] == 0
+
+
+def test_daily_create_limit_blocks_after_today_s_issues(monkeypatch):
+    board, site = _board(monkeypatch, daily_limit=2)
+    first = board.file_ticket(
+        ticket_id="W1-roche",
+        case_id="openfda_jje",
+        summary="W1 (Independent review to Roche): Data alert: field validity issue above 1%",
+        description="one",
+        creates_used=0,
+    )
+    assert first["creates"] == 2
+    second = board.file_ticket(
+        ticket_id="W1-abbott-labs",
+        case_id="openfda_jje",
+        summary="W1 (Independent review to Abbott Labs): Data alert: field validity issue above 1%",
+        description="two",
+        creates_used=0,
+    )
+    assert second["action"] == "rate-limited"
+    assert second["scope"] == "daily"
+    assert second["limit"] == 2
+    assert len(site.issues) == 2
+
+
+def test_link_error_is_returned_and_does_not_raise(monkeypatch):
+    board, site = _board(monkeypatch)
+    parent = board.file_ticket(
+        ticket_id="W1-roche",
+        case_id="openfda_jje",
+        summary="W1 (Independent review to Roche): Data alert: field validity issue above 1%",
+        description="parent",
+        creates_used=0,
+    )
+    child = board.file_ticket(
+        ticket_id="W2-roche-inv-mech",
+        case_id="openfda_jje",
+        summary="W2 (Independent review to Roche): Data alert: a mechanical problem",
+        description="cause",
+        creates_used=parent["creates"],
+    )
+    site.fail = True
+    result = board.link(parent["key"], child["key"])
+    assert result["ok"] is False
+    assert result["error"] == "RuntimeError"
+    assert "super-secret-token" not in (result.get("detail") or "")

@@ -95,6 +95,7 @@ class Settings:
     jira_email: str
     jira_api_token: str
     jira_project_key: str
+    jira_owner_passcode: str
     openfda_api_key: str
     database_url: str
     database_url_readonly: str
@@ -129,6 +130,7 @@ class Settings:
             "jira_email": self.jira_email,
             "jira_api_token": "***" if self.jira_api_token else "",
             "jira_project_key": self.jira_project_key,
+            "jira_owner_passcode": "***" if self.jira_owner_passcode else "",
             "jira_enabled": self.jira_enabled,
             "openfda_api_key": "***" if self.openfda_api_key else "",
             "database_url": "***" if self.database_url else "",
@@ -179,6 +181,7 @@ def load_settings() -> Settings:
         jira_email=_env("JIRA_EMAIL"),
         jira_api_token=_env("JIRA_API_TOKEN") or _env("JIRA_TOKEN"),
         jira_project_key=_env("JIRA_PROJECT_KEY", "INV"),
+        jira_owner_passcode=_env("JIRA_OWNER_PASSCODE"),
         openfda_api_key=_env("OPENFDA_API_KEY"),
         database_url=_env("DATABASE_URL"),
         database_url_readonly=_env("DATABASE_URL_READONLY"),

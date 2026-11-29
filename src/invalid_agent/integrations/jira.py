@@ -14,7 +14,10 @@ not post or transition again.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import re
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -61,7 +64,7 @@ class HttpxTransport:
             json=body,
             auth=(self._email, self._token),
             headers={"Accept": "application/json"},
-            timeout=30.0,
+            timeout=10.0,
         )
         response.raise_for_status()
         if not response.content:
@@ -100,7 +103,7 @@ def case_label(plan: dict[str, Any]) -> str:
 
 
 def _search_jql(project: str, plan: dict[str, Any]) -> str:
-    return f'project = {project} AND labels = "{case_label(plan)}"'
+    return f'project = {jql_project(project)} AND labels = "{case_label(plan)}"'
 
 
 class LiveJira:
@@ -199,6 +202,17 @@ class ReadOnlyJira:
 EPIC_SUMMARY = "Manufacturer complaint tickets (independent review)"
 COMPLAINT_LABEL = "manufacturer-complaint"
 CREATE_LIMIT = 25
+DAILY_CREATE_LIMIT = 25
+
+_FIELD_MAPS: dict[str, dict[str, str]] = {}
+_RELATES: dict[str, str] = {}
+_EPICS: dict[str, str] = {}
+
+
+def clear_board_caches() -> None:
+    _FIELD_MAPS.clear()
+    _RELATES.clear()
+    _EPICS.clear()
 
 
 def review_marker(ticket_id: str, step: str) -> str:
@@ -212,6 +226,20 @@ def ticket_label(ticket_id: str, case_id: str) -> str:
         return "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in value)
 
     return f"inv-ticket-{safe(str(ticket_id))}-{safe(str(case_id or 'case'))}"
+
+
+def jql_project(project: str) -> str:
+    """Keep only Jira project-key characters so the key is safe in JQL."""
+    return re.sub(r"[^A-Za-z0-9]+", "", str(project or "")) or "INV"
+
+
+def owner_passcode_matches(entered: str, expected: str) -> bool:
+    """Compare UTF-8 passcodes without leaking length through timing."""
+    if not expected:
+        return False
+    left = hashlib.sha256((entered or "").encode("utf-8")).digest()
+    right = hashlib.sha256(str(expected).encode("utf-8")).digest()
+    return hmac.compare_digest(left, right)
 
 
 def _transition_id(options: list[Any], status_name: str) -> str:
@@ -245,10 +273,17 @@ class TicketBoard:
     type, discovered from ``/issueLinkType``.
     """
 
-    def __init__(self, settings: Settings, transport: Transport | None = None, create_limit: int = CREATE_LIMIT) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        transport: Transport | None = None,
+        create_limit: int = CREATE_LIMIT,
+        daily_limit: int = DAILY_CREATE_LIMIT,
+    ) -> None:
         self.project = settings.jira_project_key or "INV"
         self.site = (settings.jira_base_url or "").rstrip("/")
         self.create_limit = create_limit
+        self.daily_limit = daily_limit
         self._email = settings.jira_email
         self._token = settings.jira_api_token
         self._transport = transport or HttpxTransport(self.site, self._email, self._token)
@@ -274,8 +309,8 @@ class TicketBoard:
 
     def create(self, fields: dict[str, Any]) -> dict[str, str]:
         payload = self._transport.request("POST", "/rest/api/3/issue", {"fields": fields})
-        if not isinstance(payload, dict):
-            return {"id": "", "key": ""}
+        if not isinstance(payload, dict) or not payload.get("key"):
+            raise RuntimeError("Jira returned no issue key")
         return {"id": str(payload.get("id") or ""), "key": str(payload.get("key") or "")}
 
     def comment(self, key: str, text: str) -> None:
@@ -315,6 +350,12 @@ class TicketBoard:
 
     def link(self, left: str, right: str) -> dict[str, Any]:
         """Relate two issues. A second call for the same pair does not post."""
+        try:
+            return self._link(left, right)
+        except Exception as exc:
+            return self._failure(exc, key=left)
+
+    def _link(self, left: str, right: str) -> dict[str, Any]:
         if not left or not right or left == right:
             return {"ok": True, "action": "skipped", "key": left}
         current = self._transport.request("GET", f"/rest/api/3/issue/{left}?fields=issuelinks", None)
@@ -404,7 +445,7 @@ class TicketBoard:
         extra_labels: list[str],
     ) -> dict[str, Any]:
         label = ticket_label(ticket_id, case_id)
-        found = self.search(f'project = {self.project} AND labels = "{label}"')
+        found = self.search(f'project = {jql_project(self.project)} AND labels = "{label}"')
         for issue in found:
             labels = (issue.get("fields") or {}).get("labels") or []
             issue_key = str(issue.get("key") or "")
@@ -413,19 +454,17 @@ class TicketBoard:
         epic_key = self._find_epic()
         needed = 1 if epic_key else 2
         if creates_used + needed > self.create_limit:
-            return {
-                "ok": False,
-                "action": "rate-limited",
-                "key": "",
-                "creates": 0,
-                "error": "RateLimit",
-                "limit": self.create_limit,
-                "url": "",
-            }
+            return self._rate_limited(self.create_limit, scope="session")
+        today = self._created_today()
+        if today + needed > self.daily_limit:
+            return self._rate_limited(self.daily_limit, scope="daily")
         creates = 0
         if not epic_key:
             epic_key = self._create_epic()
+            if not epic_key:
+                return self._failure(RuntimeError("Jira returned no issue key"))
             creates += 1
+            _EPICS[self._cache_key()] = epic_key
         fields: dict[str, Any] = {
             "project": {"key": self.project},
             "summary": summary[:255],
@@ -467,12 +506,42 @@ class TicketBoard:
         action = "commented" if not moved else f"commented and moved to {moved}"
         return self._ok(action, key, creates=0)
 
+    def _cache_key(self) -> str:
+        return f"{self.site}|{self.project}"
+
+    def _rate_limited(self, limit: int, *, scope: str) -> dict[str, Any]:
+        return {
+            "ok": False,
+            "action": "rate-limited",
+            "key": "",
+            "creates": 0,
+            "error": "RateLimit",
+            "limit": limit,
+            "scope": scope,
+            "url": "",
+        }
+
+    def _created_today(self) -> int:
+        jql = (
+            f'project = {jql_project(self.project)} AND labels = "{COMPLAINT_LABEL}" '
+            f"AND created >= -1d"
+        )
+        return len(self.search(jql))
+
     def _find_epic(self) -> str:
-        jql = f'project = {self.project} AND issuetype = Epic AND summary ~ "Manufacturer complaint tickets"'
+        cached = _EPICS.get(self._cache_key()) or ""
+        if cached:
+            return cached
+        jql = (
+            f'project = {jql_project(self.project)} AND issuetype = Epic '
+            f'AND summary ~ "Manufacturer complaint tickets"'
+        )
         for issue in self.search(jql):
             summary = str((issue.get("fields") or {}).get("summary") or "")
-            if summary == EPIC_SUMMARY:
-                return str(issue.get("key") or "")
+            key = str(issue.get("key") or "")
+            if summary == EPIC_SUMMARY and key:
+                _EPICS[self._cache_key()] = key
+                return key
         return ""
 
     def _create_epic(self) -> str:
@@ -499,10 +568,15 @@ class TicketBoard:
     def _field_map(self) -> dict[str, str]:
         if self._fields is not None:
             return self._fields
+        cached = _FIELD_MAPS.get(self._cache_key())
+        if cached is not None:
+            self._fields = cached
+            return self._fields
         try:
             payload = self._transport.request("GET", "/rest/api/3/field", None)
         except Exception:
             self._fields = {}
+            _FIELD_MAPS[self._cache_key()] = self._fields
             return self._fields
         found: dict[str, str] = {}
         if isinstance(payload, list):
@@ -510,15 +584,21 @@ class TicketBoard:
                 if isinstance(item, dict) and item.get("name") and item.get("id"):
                     found[str(item["name"])] = str(item["id"])
         self._fields = found
+        _FIELD_MAPS[self._cache_key()] = found
         return found
 
     def _relates_name(self) -> str:
         if self._relates:
             return self._relates
+        cached = _RELATES.get(self._cache_key())
+        if cached:
+            self._relates = cached
+            return self._relates
         try:
             payload = self._transport.request("GET", "/rest/api/3/issueLinkType", None)
         except Exception:
             self._relates = "Relates"
+            _RELATES[self._cache_key()] = self._relates
             return self._relates
         types = payload.get("issueLinkTypes") if isinstance(payload, dict) else None
         for item in types or []:
@@ -527,8 +607,10 @@ class TicketBoard:
             name = str(item.get("name") or "")
             if "relat" in name.casefold():
                 self._relates = name
+                _RELATES[self._cache_key()] = name
                 return name
         self._relates = "Relates"
+        _RELATES[self._cache_key()] = self._relates
         return self._relates
 
     def _comment_texts(self, key: str) -> list[str]:

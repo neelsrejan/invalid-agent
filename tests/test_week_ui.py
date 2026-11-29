@@ -28,7 +28,7 @@ def _jje_frame():
 def _boot(monkeypatch):
     import streamlit as st
 
-    for key in ("JIRA_BASE_URL", "JIRA_SITE", "JIRA_URL", "JIRA_EMAIL", "JIRA_API_TOKEN", "JIRA_TOKEN"):
+    for key in ("JIRA_BASE_URL", "JIRA_SITE", "JIRA_URL", "JIRA_EMAIL", "JIRA_API_TOKEN", "JIRA_TOKEN", "JIRA_OWNER_PASSCODE"):
         monkeypatch.delenv(key, raising=False)
     scenario, frame = _jje_frame()
     monkeypatch.setattr("invalid_agent.data.frame.load_frame", lambda _scenario: frame)
@@ -165,7 +165,7 @@ def _fresh_app(monkeypatch, query: dict[str, str]):
     monkeypatch.setenv("DATA_BACKEND", "synthetic")
     monkeypatch.setenv("LLM_BACKEND", "deterministic")
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
-    for key in ("JIRA_BASE_URL", "JIRA_SITE", "JIRA_URL", "JIRA_EMAIL", "JIRA_API_TOKEN", "JIRA_TOKEN"):
+    for key in ("JIRA_BASE_URL", "JIRA_SITE", "JIRA_URL", "JIRA_EMAIL", "JIRA_API_TOKEN", "JIRA_TOKEN", "JIRA_OWNER_PASSCODE"):
         monkeypatch.delenv(key, raising=False)
     st.cache_data.clear()
     app = AppTest.from_file(str(ROOT / "app" / "streamlit_app.py"), default_timeout=180)
@@ -258,7 +258,7 @@ def test_every_case_week_and_step_renders(monkeypatch):
         return real_load(spec)
 
     monkeypatch.setattr(frame_mod, "load_frame", route)
-    for key in ("JIRA_BASE_URL", "JIRA_SITE", "JIRA_URL", "JIRA_EMAIL", "JIRA_API_TOKEN", "JIRA_TOKEN"):
+    for key in ("JIRA_BASE_URL", "JIRA_SITE", "JIRA_URL", "JIRA_EMAIL", "JIRA_API_TOKEN", "JIRA_TOKEN", "JIRA_OWNER_PASSCODE"):
         monkeypatch.delenv(key, raising=False)
     st.cache_data.clear()
     app = _run_app(monkeypatch)
@@ -288,3 +288,95 @@ def test_cold_ticket_without_case_stays_on_the_default_scenario(monkeypatch):
     assert app.session_state["story_week"] == 1
     assert app.session_state["done_parts"] == []
     assert "Action Items" not in _visible(app)
+
+
+def _set_jira(monkeypatch, *, passcode: str | None = "owner-pass") -> None:
+    monkeypatch.setenv("JIRA_SITE", "https://example.atlassian.net")
+    monkeypatch.setenv("JIRA_EMAIL", "pm@example.com")
+    monkeypatch.setenv("JIRA_API_TOKEN", "super-secret-token")
+    if passcode is None:
+        monkeypatch.delenv("JIRA_OWNER_PASSCODE", raising=False)
+    else:
+        monkeypatch.setenv("JIRA_OWNER_PASSCODE", passcode)
+
+
+def _patch_jira_transport(monkeypatch, site) -> None:
+    from invalid_agent.integrations.jira import clear_board_caches
+
+    clear_board_caches()
+
+    def request(self, method, path, body=None):
+        return site.request(method, path, body)
+
+    monkeypatch.setattr("invalid_agent.integrations.jira.HttpxTransport.request", request)
+
+
+def _button_keys(app) -> set[str]:
+    return {str(button.key) for button in app.button}
+
+
+def _fill_passcode(app, value: str):
+    matches = [box for box in app.text_input if str(box.key or "") == "jira-owner-passcode"]
+    assert matches, f"missing passcode input; have {[box.key for box in app.text_input]}"
+    matches[0].input(value)
+    return app
+
+
+def test_write_buttons_stay_hidden_without_the_owner_passcode(monkeypatch):
+    _set_jira(monkeypatch, passcode=None)
+    _scenario, _frame, app = _boot(monkeypatch)
+    # _boot clears Jira env; put the read secrets back and rerun
+    _set_jira(monkeypatch, passcode=None)
+    app.run()
+    assert not app.exception, app.exception
+    app = _click_key(app, "show-me")
+    visible = _visible(app)
+    keys = _button_keys(app)
+    assert "jira-file-all" not in keys
+    assert "jira-unlock" not in keys
+    assert not any(key.startswith("jira-file-") for key in keys)
+    assert "File all in Jira" not in visible
+    assert "Jira is read-only on the public demo" in visible
+
+
+def test_owner_passcode_unlocks_file_all_and_a_second_click_posts_nothing(monkeypatch):
+    from test_jira_board import MemorySite
+
+    _set_jira(monkeypatch, passcode="owner-pass")
+    site = MemorySite()
+    _patch_jira_transport(monkeypatch, site)
+    _scenario, _frame, app = _boot(monkeypatch)
+    _set_jira(monkeypatch, passcode="owner-pass")
+    app.run()
+    assert not app.exception, app.exception
+    app = _click_key(app, "show-me")
+    visible = _visible(app)
+    assert "jira-file-all" not in _button_keys(app)
+    assert "Unlock Jira writes" in visible
+    _fill_passcode(app, "wrong-pass")
+    app = _click_key(app, "jira-unlock")
+    assert "jira-file-all" not in _button_keys(app)
+    assert "That passcode did not match" in _visible(app)
+    _fill_passcode(app, "owner-pass")
+    app = _click_key(app, "jira-unlock")
+    assert not app.exception, app.exception
+    assert "jira-file-all" in _button_keys(app)
+    assert app.session_state.get("jira_write_unlocked") is True
+    app = _click_key(app, "jira-file-all")
+    assert not app.exception, app.exception
+    visible = _visible(app)
+    notice = str(app.session_state.get("jira_notice") or "")
+    assert "Jira updated" in notice
+    assert "Jira activity" in visible
+    activity = app.session_state.get("jira_activity") or []
+    keys = {str(row["key"]) for row in activity}
+    assert len(keys) == 3
+    assert all(key.startswith("INV-") for key in keys)
+    assert any(key in visible for key in keys)
+    created = site.posts("/rest/api/3/issue")
+    assert created, "expected File all to create issues"
+    before = len(created)
+    app = _click_key(app, "jira-file-all")
+    assert not app.exception, app.exception
+    assert len(site.posts("/rest/api/3/issue")) == before
+    assert "Jira already up to date" in str(app.session_state.get("jira_notice") or "")
