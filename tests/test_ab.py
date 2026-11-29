@@ -1,4 +1,4 @@
-"""The ranking A/B follows the pre-registered decision rule."""
+"""The ranking comparison follows the protocol's decision rule."""
 
 import sys
 from pathlib import Path

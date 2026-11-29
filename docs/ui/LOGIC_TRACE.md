@@ -26,7 +26,7 @@ The title comes from `progress_label` (`src/invalid_agent/ui/guide.py:61`) and `
 
 The week view cache key is `_VIEW_SCHEMA` (`app/streamlit_app.py:245`). Press Reboot app once after a deploy that changes the view.
 
-The page does not run the ranking comparison. That script is `evals/ab/run_ab.py`. The page still calls `rank_hypotheses`.
+The page does not run the ranking comparison. `score_scenario` (`evals/ab/run_ab.py:51`) scores one file. `discordant` (`evals/ab/run_ab.py:83`), `exact_p` (`evals/ab/run_ab.py:91`), and `decision` (`evals/ab/run_ab.py:98`) apply the protocol. `main` with `--check` (`evals/ab/run_ab.py:238`, check at `:245`) fails when the committed report differs. The page still calls `rank_hypotheses`.
 
 ## Tickets and Action Items
 

@@ -210,6 +210,8 @@ Failure notes that have to travel with the 22/22 cell:
 - On four drift scenarios a reagent-lot stratum also cleared the bar. Top-1 stayed on the instrument.
 - Llama 3.1 8B and Llama 3.2 1B were not installed for that run. The table is two ranking policies, not two models. Do not quote it as a model-accuracy number.
 
+`evals/ab/PROTOCOL.md` is a protocol-first offline paired comparison of the same two ranking policies, the evidence ranker and the keyword baseline. The counts are `evals/reports/ab_2026-11-29.md`. The evidence 22/22 was already the CI floor. The week-0 keyword 3/22 is the table above. The new counts are the week-4 keyword calls and the story-week timing. Prompt versions and local 7B versus 1.5B arms need Ollama and are deferred.
+
 ## Charts
 
 Built Plotly charts on the close-out (a weekly rate chart with rule-1 points marked, a before/after series, and a Pareto of invalid codes) and a Gantt of the investigation plan. The numbers are computed in code. The weekly rate chart is the practice file. The public MAUDE close-out does not draw an invalid-rate chart.

@@ -1,14 +1,22 @@
-# Pre-registration: two deterministic ranking policies
+# Protocol-first offline paired comparison
 
-This file is the protocol. It names the comparison, the metrics, the holdout, the decision rule, and the power limit. It does not contain this run's hit counts. The report is a later file.
+This file is the protocol for a paired comparison of two ranking policies. It names the policies, the metrics, the holdout, the decision rule, and the power limit. The report is a later file.
 
-Both policies are code. Neither calls a paid model, and neither is a prompt. A model-versus-model claim is out of scope.
+The arms are the evidence ranker and the keyword baseline. Both are code. Neither calls a paid model, and neither is a prompt.
+
+## What was already known
+
+`FLOOR_TOP1 = 22` was already CI-enforced at `evals/run_eval.py:111-112`, so the evidence ranker's 22/22 on the full set was known before this run.
+
+The keyword week-0 count, 3/22, was already published in `evals/reports/2026-10-20.md`.
+
+18 of the 22 cases are files the evidence gates were tuned against. Only the 4 holdout files are out of sample.
 
 ## Policies
 
 Evidence. `rank_hypotheses` in `src/invalid_agent/metrics/hypotheses.py`. It reads the table in hand and never reads the notes. The call is the cause at index 0, which may be `no_single_cause`.
 
-Keyword. `keyword_cause` in `evals/run_eval.py`. It reads notes whose `week` is at or before the story week, and it never reads the table. The first matching word in the fixed list wins. If none match, the call is `no_single_cause`.
+Keyword baseline. `keyword_cause` in `evals/run_eval.py`. It reads notes whose `week` is at or before the story week, and it never reads the table. The first matching word in the fixed list wins. If none match, the call is `no_single_cause`.
 
 ## What each week sees
 
@@ -30,7 +38,9 @@ The test is McNemar's exact test. Count the discordant files. `b` is evidence hi
 
 ## Secondary metric
 
-Time to a correct call, in story weeks. For each policy and file, it is the first week in 1, 2, 3, 4 whose top-1 matches the label. A file that never matches is not reached. The report gives the count at each week and the count not reached. Among files that reached a correct call, the median is the middle week when the count is odd, and the two central weeks when the count is even and those weeks differ. No significance test is applied to this metric.
+Time to a correct call, in story weeks. For each policy and file, it is the first week in 1, 2, 3, 4 whose top-1 matches the label. A file that never matches is not reached. The report gives the count at each week, the count not reached, and how many files were still correct at week 4. Among files that reached a correct call, the median is the middle week when the count is odd, and the two central weeks when the count is even and those weeks differ. No significance test is applied to this metric.
+
+A first-match week can be earlier than the week-4 call. The stayed-correct column is the week-4 hit count.
 
 ## Holdout
 
@@ -41,7 +51,7 @@ Four files were marked `eval.holdout: true` when the evidence gates were chosen.
 - `flat_border`
 - `temp_mild`
 
-The other 18 files are the seen set. The decision uses all 22. The holdout is reported and is not a second chance to pick a winner. The gates were not refit for this protocol.
+The other 18 files are the seen set. The decision uses all 22. The holdout is reported and is not a second chance to pick a winner. The gates were not refit for this protocol. The 4-file split cannot reject the null on its own.
 
 ## Decision rule
 
@@ -61,6 +71,23 @@ n is 22 paired files. The exact test looks only at discordant files, and only a 
 
 Six files out of 22 is a 27 percentage-point gap when the other policy never wins a file the first one loses. A gap of about 10 points is two files. This test cannot detect it. The holdout has 4 files. Even 4 against 0 has p-value 0.125, so the holdout cannot reject the null on its own.
 
-The generator is seeded. A second run of the same code and the same YAML returns the same calls. There is no sampling spread. The count moves only when the code or a file changes. That is why CI checks the report against a fresh run.
+The generator is seeded. A second run of the same code and the same YAML returns the same calls. There is no sampling spread. The count moves only when the code or a file changes. The test suite renders the report and fails if it differs from the committed file. That check runs once per Python version.
 
 The number is agreement with designed labels. It is not a clinical effect, and it is not a model comparison.
+
+## Ramp plan (not run)
+
+This comparison was not ramped onto the page. A later rollout would go in this order.
+
+1. Shadow. Score both policies and record the calls. The page still shows the evidence ranker.
+2. 10 percent of sessions on the candidate policy.
+3. 50 percent.
+4. 100 percent.
+
+Guardrails at each step are holdout top-1, the escalation floor, and numeric fidelity.
+
+Rollback trigger. Return every session to the evidence ranker if the candidate's holdout top-1 falls below the evidence ranker's holdout top-1 on the same four files, or if escalation or numeric fidelity falls below the pinned floor of 22/22.
+
+## Deferred arms
+
+Prompt version 1 versus prompt version 2, or a local 7B model versus a 1.5B model, needs Ollama. Those arms cannot run in CI, so they are a follow-up. This comparison is only the evidence ranker versus the keyword baseline.

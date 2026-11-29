@@ -1,8 +1,11 @@
-"""Run the pre-registered ranking comparison and check the committed report.
+"""Run the protocol-first offline paired comparison and check the committed report.
 
-Both policies are deterministic. This script does not call a model.
-The protocol is evals/ab/PREREG.md. The report is written only by ``--write``.
-``--check`` fails when the committed report differs from a fresh run.
+The arms are two ranking policies, the evidence ranker and the keyword baseline.
+Neither calls a model. The protocol is ``evals/ab/PROTOCOL.md``.
+``--write`` writes the report. ``--check`` fails when the committed report differs.
+
+``REPORT_DATE`` is the date in the report filename. A new run means a new dated
+report file. Do not reuse this date for a later run.
 """
 
 from __future__ import annotations
@@ -55,7 +58,7 @@ def score_scenario(path: Path) -> dict[str, Any]:
     case_id = str(scenario.get("id"))
     marked = bool((scenario.get("eval") or {}).get("holdout"))
     if marked != (case_id in HOLDOUT_IDS):
-        raise SystemExit(f"{case_id} holdout flag does not match the pre-registration")
+        raise SystemExit(f"{case_id} holdout flag does not match the protocol")
     return {
         "id": case_id,
         "expect": expect,
@@ -148,11 +151,11 @@ def render(rows: list[dict[str, Any]]) -> str:
     keyword_by_week = _week_counts(rows, "keyword_week")
     week0_hits = sum(1 for row in rows if row["keyword_week0"] == row["expect"])
     lines = [
-        f"# Ranking A/B {REPORT_DATE}",
+        f"# Protocol-first offline paired comparison {REPORT_DATE}",
         "",
         "Simulation. Synthetic data. Not for clinical use.",
         "",
-        "Protocol: `evals/ab/PREREG.md`. Both policies are deterministic code. This is not a model comparison.",
+        "Protocol: `evals/ab/PROTOCOL.md`. The arms are two ranking policies, the evidence ranker and the keyword baseline. This is not a model comparison.",
         "",
         f"n = {len(rows)}. Holdout n = {len(held)}. Seen n = {len(seen)}. Primary calls are story week 4.",
         "",
@@ -183,14 +186,14 @@ def render(rows: list[dict[str, Any]]) -> str:
         "",
         "The count is the first story week whose top-1 matches the label. Not reached means no week matched.",
         "",
-        "| Policy | Week 1 | Week 2 | Week 3 | Week 4 | Not reached | Median of reached |",
-        "|---|---:|---:|---:|---:|---:|---|",
+        "| Policy | Week 1 | Week 2 | Week 3 | Week 4 | Not reached | Median of reached | Stayed correct through week 4 |",
+        "|---|---:|---:|---:|---:|---:|---|---:|",
         "| Evidence | "
         + " | ".join(str(count) for count in evidence_by_week)
-        + f" | {_not_reached(rows, 'evidence_week')} | {median_reached(evidence_weeks)} |",
+        + f" | {_not_reached(rows, 'evidence_week')} | {median_reached(evidence_weeks)} | {evidence_hits} |",
         "| Keyword | "
         + " | ".join(str(count) for count in keyword_by_week)
-        + f" | {_not_reached(rows, 'keyword_week')} | {median_reached(keyword_weeks)} |",
+        + f" | {_not_reached(rows, 'keyword_week')} | {median_reached(keyword_weeks)} | {keyword_hits} |",
         "",
         (
             "A first-match week is the first week the call matched the label. It is not a call that stayed. "
