@@ -117,6 +117,23 @@ def _stale(name: str, module: object, src: Path) -> bool:
         return True
 
 
+def _import_in_progress() -> bool:
+    """True when importlib is still executing one of our modules.
+
+    ``_load_unlocked`` does ``sys.modules.pop(name)`` after ``exec_module``.
+    Removing that name first raises KeyError. Another Streamlit session calls
+    ``ensure_checkout`` while this one is still importing, so an unfinished
+    import has to keep its module until the next call.
+    """
+    for name, module in list(sys.modules.items()):
+        if not _ours(name) or name == _SELF:
+            continue
+        spec = getattr(module, "__spec__", None)
+        if getattr(spec, "_initializing", False):
+            return True
+    return False
+
+
 def ensure_checkout(src: Path) -> bool:
     """Evict ``invalid_agent`` modules whose files moved on or off this source tree.
 
@@ -126,20 +143,23 @@ def ensure_checkout(src: Path) -> bool:
     was loaded from older bytecode, or has no readable bytecode yet and
     ``note_imports`` has not run. One stale module drops
     the rest of the package so the next import is one consistent tree.
-    Returns True when anything was evicted.
+    An import that is still running is left in place; the next call evicts
+    once that import has finished. Returns True when anything was evicted.
     """
     with _LOCK:
+        if _import_in_progress():
+            return False
         checkout = src.resolve()
         stale = [
             name
             for name, module in list(sys.modules.items())
             if _ours(name) and name != _SELF and _stale(name, module, checkout)
         ]
-        if not stale:
+        if not stale or _import_in_progress():
             return False
         for name in list(sys.modules):
             if _ours(name) and name != _SELF:
-                del sys.modules[name]
+                sys.modules.pop(name, None)
         for name in list(_STAMPS):
             if name != _SELF:
                 _STAMPS.pop(name, None)
