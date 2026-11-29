@@ -17,39 +17,40 @@ _SRC_TEXT = str(_SRC.resolve())
 sys.path[:] = [entry for entry in sys.path if entry != _SRC_TEXT]
 sys.path.insert(0, _SRC_TEXT)
 
-from invalid_agent.fresh import ensure_checkout, note_imports
+from invalid_agent.fresh import checkout, ensure_checkout, note_imports
 
-ensure_checkout(_SRC)
+with checkout(_SRC):
+    ensure_checkout(_SRC)
 
-import pandas as pd
-import streamlit as st
+    import pandas as pd
+    import streamlit as st
 
-from invalid_agent.artifacts.charts import company_share_figure, fishbone_figure, pareto_figure
-from invalid_agent.config import find_repo_root, load_settings
-from invalid_agent.llm import ToolCaller
-from invalid_agent.data.frame import load_frame
-from invalid_agent.sim.generate import load_scenario
-from invalid_agent.ui.guide import GUIDE_STEPS, progress_label
-from invalid_agent.ui.plain import (
-    PRACTICE_BANNER,
-    PUBLIC_BANNER,
-    gloss_once,
-    gloss_seen_for_banner,
-    plain_case_label,
-    unexplained_jargon,
-)
-from invalid_agent.ui.story import build_week_view
-from invalid_agent.ui.talkback import (
-    AUDIT_WEEKS,
-    LOOKUP_PARTS,
-    accepted_signatures,
-    example_prompts,
-    part_fact,
-    respond,
-    reword_reply,
-)
+    from invalid_agent.artifacts.charts import company_share_figure, fishbone_figure, pareto_figure
+    from invalid_agent.config import find_repo_root, load_settings
+    from invalid_agent.llm import ToolCaller
+    from invalid_agent.data.frame import load_frame
+    from invalid_agent.sim.generate import load_scenario
+    from invalid_agent.ui.guide import GUIDE_STEPS, progress_label
+    from invalid_agent.ui.plain import (
+        PRACTICE_BANNER,
+        PUBLIC_BANNER,
+        gloss_once,
+        gloss_seen_for_banner,
+        plain_case_label,
+        unexplained_jargon,
+    )
+    from invalid_agent.ui.story import build_week_view
+    from invalid_agent.ui.talkback import (
+        AUDIT_WEEKS,
+        LOOKUP_PARTS,
+        accepted_signatures,
+        example_prompts,
+        part_fact,
+        respond,
+        reword_reply,
+    )
 
-note_imports()
+    note_imports()
 
 _LOG = logging.getLogger("invalid_agent.ui")
 

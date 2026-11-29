@@ -60,6 +60,8 @@ def test_checkout_blocks_eviction_until_the_import_block_ends():
     try:
         module = types.ModuleType(name)
         module.__file__ = str(ROOT / "src" / "invalid_agent" / "metrics" / "rates.py")
+        called = threading.Event()
+        finished = threading.Event()
         with fresh.checkout(ROOT / "src"):
             fresh.ensure_checkout(ROOT / "src")
             fresh.note_imports()
@@ -72,12 +74,24 @@ def test_checkout_blocks_eviction_until_the_import_block_ends():
                 if probed["acquired"]:
                     fresh._LOCK.release()
 
-            rival = threading.Thread(target=probe)
+            def evict() -> None:
+                called.set()
+                fresh.ensure_checkout(ROOT / "src")
+                finished.set()
+
+            watcher = threading.Thread(target=probe)
+            watcher.start()
+            watcher.join()
+            rival = threading.Thread(target=evict)
             rival.start()
-            rival.join()
+            assert called.wait(5)
+            rival.join(0.3)
             assert probed["acquired"] is False
+            assert rival.is_alive()
+            assert not finished.is_set()
             assert sys.modules.get(name) is module
-        assert fresh.ensure_checkout(ROOT / "src") is True
+        rival.join(5)
+        assert finished.is_set()
         assert name not in sys.modules
     finally:
         _restore_package(fresh, modules, stamps, noted)
