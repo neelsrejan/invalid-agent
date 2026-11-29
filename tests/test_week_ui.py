@@ -377,24 +377,34 @@ def test_the_page_shows_the_saved_week_when_the_mart_is_present(monkeypatch, tmp
             week_start date,
             runs bigint,
             invalids bigint,
-            invalid_rate double
+            invalid_rate double,
+            days integer
         )
         """
     )
     connection.execute(
         """
         insert into mart_invalid_rate_by_week values
-            ('bad_lot', date '2025-04-14', 80, 8, 0.1)
+            ('bad_lot', date '2025-04-14', 80, 8, 0.1, 6)
         """
     )
     connection.close()
     monkeypatch.setenv("INVALID_MART_PATH", str(db))
     st.cache_data.clear()
     app = _run_app(monkeypatch)
+    assert "Saved rate table" not in _visible(app)
+    app.session_state["scenario_id"] = "bad_lot"
+    app.session_state["locked_case"] = "bad_lot"
+    app.session_state["unlocked_week"] = 4
+    app.session_state["story_week"] = 4
+    app.session_state["finished"] = False
+    app.run()
+    assert not app.exception, app.exception
     visible = _visible(app)
     assert "Saved rate table, week starting 2025-04-14" in visible
     assert "8 of 80" in visible
     assert "10.00%" in visible
+    assert "(6 days)" in visible
 
 
 def test_the_page_omits_the_saved_week_when_the_mart_is_missing(monkeypatch, tmp_path):

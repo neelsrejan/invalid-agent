@@ -2,7 +2,7 @@ version: 2
 
 models:
   - name: mart_invalid_rate_by_week
-    description: Invalid rate by week starting Monday. invalid_rate is invalids divided by runs.
+    description: Invalid rate by week starting Monday. invalid_rate is invalids divided by runs. days is the number of distinct run dates in that week.
     columns:
       - name: grain_key
         tests: [not_null, unique]
@@ -14,17 +14,20 @@ models:
         tests: [not_null]
       - name: invalid_rate
         tests: [not_null]
+      - name: days
+        tests: [not_null]
   - name: mart_invalid_rate_by_lot
     description: Invalid rate by reagent lot.
     columns:
       - name: grain_key
         tests: [not_null, unique]
       - name: reagent_lot
+        description: A lot id from the seed. Staging turns a blank into UNREPORTED, which is not a seed lot, so a blank lot fails this test.
         tests:
           - not_null
           - relationships:
               arguments:
-                to: ref('stg_runs')
+                to: ref('runs')
                 field: reagent_lot
       - name: runs
         tests: [not_null]
@@ -33,7 +36,9 @@ models:
       - name: invalid_rate
         tests: [not_null]
   - name: mart_invalid_rate_by_code
-    description: Invalid rate by invalid code. Rows with no code are NONE.
+    description: >
+      Invalids with this code divided by all runs in the scenario. Rows
+      sum to the overall rate. share_of_invalids is the share of invalids.
     columns:
       - name: grain_key
         tests: [not_null, unique]
@@ -45,15 +50,24 @@ models:
         tests: [not_null]
       - name: invalid_rate
         tests: [not_null]
+      - name: share_of_invalids
+        tests: [not_null]
   - name: mart_invalid_rate_by_manufacturer
     description: >
       Invalid rate by device manufacturer. Practice rows have no device
-      manufacturer, so this mart groups the customer.
+      manufacturer, so this mart groups the customer. party_kind is
+      manufacturer or customer so the table says which.
     columns:
       - name: grain_key
         tests: [not_null, unique]
       - name: manufacturer
         tests: [not_null]
+      - name: party_kind
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["manufacturer", "customer"]
       - name: runs
         tests: [not_null]
       - name: invalids

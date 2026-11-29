@@ -276,3 +276,26 @@ def _figure_text(figure) -> str:
         values = getattr(trace, "x", None) or []
         parts.extend(str(value) for value in values)
     return "\n".join(parts)
+
+
+def test_the_saved_week_is_only_on_week_four(monkeypatch):
+    from invalid_agent.sim.generate import generate
+
+    monkeypatch.setattr(
+        "invalid_agent.ui.story.read_latest_week",
+        lambda scenario_id: {
+            "week_start": "2025-09-22",
+            "runs": 480,
+            "invalids": 48,
+            "invalid_rate": 0.1,
+            "days": 6,
+        },
+    )
+    scenario = load_scenario(ROOT_SCENARIO)
+    frame = generate(scenario)
+    for week in (1, 2, 3):
+        assert build_week_view(scenario, frame, week)["mart_sentence"] == ""
+    sentence = build_week_view(scenario, frame, 4)["mart_sentence"]
+    assert "Saved rate table, week starting 2025-09-22" in sentence
+    assert "48 of 480" in sentence
+    assert "(6 days)" in sentence

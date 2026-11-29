@@ -209,7 +209,7 @@ def build_week_view(scenario: dict[str, Any], frame: pd.DataFrame, story_week: i
         "unit": unit,
         "held_runs": held_runs,
         "quality_lines": quality_lines,
-        "mart_sentence": _mart_sentence(read_latest_week(str(scenario.get("id") or ""))),
+        "mart_sentence": _mart_sentence(read_latest_week(str(scenario.get("id") or ""))) if week >= 4 else "",
         "window_sentence": (
             "The whole file is in hand."
             if whole
@@ -302,9 +302,14 @@ def _mart_sentence(mart: dict[str, Any] | None) -> str:
     if not mart:
         return ""
     rate = format_percent(float(mart["invalid_rate"]))
+    try:
+        days = int(mart["days"]) if mart.get("days") is not None else None
+    except (TypeError, ValueError):
+        days = None
+    span = f" ({days} days)" if days is not None and days < 7 else ""
     return (
         f"Saved rate table, week starting {mart['week_start']}: "
-        f"{int(mart['invalids'])} of {int(mart['runs'])} ({rate})."
+        f"{int(mart['invalids'])} of {int(mart['runs'])} ({rate}){span}."
     )
 
 

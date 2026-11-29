@@ -36,7 +36,7 @@ def read_latest_week(scenario_id: str, path: Path | None = None) -> dict[str, An
     try:
         row = connection.execute(
             """
-            select cast(week_start as varchar), runs, invalids, invalid_rate
+            select cast(week_start as varchar), runs, invalids, invalid_rate, days
             from mart_invalid_rate_by_week
             where scenario_id = ?
             order by week_start desc
@@ -50,10 +50,11 @@ def read_latest_week(scenario_id: str, path: Path | None = None) -> dict[str, An
         connection.close()
     if row is None:
         return None
-    week, runs, invalids, rate = row
+    week, runs, invalids, rate, days = row
     return {
         "week_start": str(week)[:10],
         "runs": int(runs),
         "invalids": int(invalids),
         "invalid_rate": float(rate),
+        "days": int(days),
     }
