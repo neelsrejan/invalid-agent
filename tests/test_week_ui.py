@@ -1,6 +1,5 @@
 """Week 1 action items, ticket links, and the Week 2 draft heading."""
 
-import re
 from pathlib import Path
 
 import pandas as pd
@@ -68,9 +67,14 @@ def test_action_items_follow_the_goal_and_link_to_a_ticket(monkeypatch):
     app.run()
     assert _week1_ids(app) == ids
 
-    linked = re.findall(r"\?ticket=(W1-[A-Za-z0-9-]+)", visible)
-    assert set(linked) == set(ids)
-    assert 'target="_self"' in visible
+    action_ids = [
+        str(button.key).removeprefix("ticket-action-")
+        for button in app.button
+        if str(button.key or "").startswith("ticket-action-")
+    ]
+    assert set(action_ids) == set(ids)
+    assert 'target="_self"' not in visible
+    assert "?ticket=" not in visible
     assert "Ticket (Ticket)" not in visible
     chosen = ids[0]
     item = next(row for row in app.session_state["open_items"] if row["id"] == chosen)
@@ -110,9 +114,16 @@ def test_action_items_follow_the_goal_and_link_to_a_ticket(monkeypatch):
     assert "independent reviewer of the public field data" in visible
     assert "They are not sent." in visible
     assert "Ticket (Ticket)" not in visible
+    draft_ids = [
+        str(button.key).removeprefix("ticket-draft-")
+        for button in app.button
+        if str(button.key or "").startswith("ticket-draft-")
+    ]
+    assert set(draft_ids) == set(ids)
     for name in expected:
         assert name in visible
-        assert f"?ticket=W1-{name.casefold().replace(' ', '-')}" in visible
+    assert 'target="_self"' not in visible
+    assert "?ticket=" not in visible
     from invalid_agent.artifacts.charts import pareto_key
 
     for bundle in (view.get("explore") or {}).get("cause_sets") or []:
@@ -138,3 +149,68 @@ def test_show_me_creates_the_same_action_items_once(monkeypatch):
     assert not app.exception, app.exception
     assert _week1_ids(app) == ids
     assert _visible(app).count("Action Items") == 1
+
+
+def _fresh_app(monkeypatch, query: dict[str, str]):
+    """Start a new Streamlit session with only the given query params."""
+    import streamlit as st
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.setenv("DATA_BACKEND", "synthetic")
+    monkeypatch.setenv("LLM_BACKEND", "deterministic")
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    st.cache_data.clear()
+    app = AppTest.from_file(str(ROOT / "app" / "streamlit_app.py"), default_timeout=180)
+    for key, value in query.items():
+        app.query_params[key] = value
+    app.run()
+    assert not app.exception, app.exception
+    return app
+
+
+def test_ticket_button_then_back_keeps_week_progress(monkeypatch):
+    _scenario, _frame, app = _boot(monkeypatch)
+    app = _click_key(app, "show-me")
+    assert "1:eda" in app.session_state["done_parts"]
+    assert app.session_state["story_week"] == 1
+    app = _click_key(app, "ticket-action-W1-roche")
+    visible = _visible(app)
+    assert "W1-roche" in visible
+    assert "Roche" in visible
+    assert "Action Items" not in visible
+    assert app.session_state["story_week"] == 1
+    assert "1:eda" in app.session_state["done_parts"]
+    assert app.query_params["ticket"] == "W1-roche"
+    assert app.query_params["case"] == "openfda_jje"
+    app = _click_key(app, "ticket-back")
+    assert app.session_state["story_week"] == 1
+    assert "1:eda" in app.session_state["done_parts"]
+    assert "Action Items" in _visible(app)
+    assert "ticket-action-W1-roche" in {button.key for button in app.button}
+
+
+def test_cold_ticket_url_reads_case_query_param(monkeypatch):
+    scenario, frame = _jje_frame()
+    monkeypatch.setattr("invalid_agent.data.frame.load_frame", lambda _scenario: frame)
+    app = _fresh_app(monkeypatch, {"case": "openfda_jje", "ticket": "W1-abbott-labs"})
+    assert app.session_state["scenario_id"] == "openfda_jje"
+    assert app.session_state["story_week"] == 1
+    assert app.session_state["done_parts"] == []
+    fresh = _visible(app)
+    abbott = next(row for row in flagged_companies(company_table(frame)) if row["name"] == "Abbott Labs")
+    evidence = f"{abbott['share'] * 100:.2f}% ({int(abbott['invalid'])} of {int(abbott['total'])})"
+    assert "W1-abbott-labs" in fresh
+    assert "Abbott Labs" in fresh
+    assert evidence in fresh
+    assert "not open in this session" not in fresh
+    assert "0.00% (0 of 0)" not in fresh
+
+
+def test_cold_ticket_without_case_stays_on_the_default_scenario(monkeypatch):
+    app = _fresh_app(monkeypatch, {"ticket": "W1-roche"})
+    assert app.session_state["scenario_id"] == "bad_lot"
+    assert "not open in this session" in _visible(app)
+    app = _click_key(app, "ticket-back")
+    assert app.session_state["story_week"] == 1
+    assert app.session_state["done_parts"] == []
+    assert "Action Items" not in _visible(app)

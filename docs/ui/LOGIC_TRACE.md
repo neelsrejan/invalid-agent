@@ -12,7 +12,7 @@ There is no week switcher. The hosted picker lists JJE only.
 
 ## _init_state
 
-`_init_state` (`app/streamlit_app.py:122`). Keys in `_KEPT_KEYS` (`app/streamlit_app.py:59`) are re-assigned when already present. `story_week` cannot rise above `unlocked_week`, and `unlocked_week` cannot rise above 4. Changing `scenario_id` clears the story and locks the walk back to week 1.
+`_init_state` (`app/streamlit_app.py`). Keys in `_KEPT_KEYS` are re-assigned when already present. `story_week` cannot rise above `unlocked_week`, and `unlocked_week` cannot rise above 4. Changing `scenario_id` clears the story and locks the walk back to week 1. On a fresh session, if `scenario_id` is not already set, `?case=` selects the case when that id is in the list; otherwise the first listed case is used.
 
 ## _render_guided
 
@@ -23,6 +23,12 @@ The title comes from `progress_label` (`src/invalid_agent/ui/guide.py:61`) and `
 `_render_audit` (`app/streamlit_app.py:551`) draws that week's table, chart, and note. Week 2 draws one Pareto chart per flagged company (bars plus a cumulative line). `_render_talk` (`app/streamlit_app.py:403`) is on every week. `_nav` (`app/streamlit_app.py:648`) draws Back, Show me, and Next. Next is disabled until the week is done. Leaving week 1 logs the data-request tickets. Leaving week 2 logs the statement-and-triage tickets. Those messages are shown in the app and are not sent.
 
 The week view cache key is `_VIEW_SCHEMA` (`app/streamlit_app.py:216`). Press Reboot app once after a deploy that changes the view.
+
+## Tickets and Action Items
+
+Ticket IDs are `W{week}-{company-slug}` on week 1 and `W{week}-{company-slug}-{code}` on week 2 (`_ticket_id`). `_render_action_items` draws the Week 1 "Action Items" heading only after the `eda` part is done (`meets_goal` or Show me), one complaint-detail ticket per flagged company, before the week-1 Next button. `_ensure_tickets` skips an id that is already in `open_items`, so a rerun does not duplicate tickets.
+
+A ticket is opened in the same Streamlit session by a button that sets `st.query_params` to `case=<scenario_id>` and `ticket=<id>`. That updates the URL without starting a new session, so `story_week`, `done_parts`, `open_items`, and chat stay put. A cold visit (fresh session or shared URL) is read in `_init_state`: if `scenario_id` is not already set, `?case=` selects the case, then `_ticket_record` looks in `open_items` and otherwise rebuilds the row from that case's week-1 view (`_case_view`, `_complaint_ticket_rows`, `_issue_ticket_rows`). Evidence is left off a complaint ticket when the company total is 0. A missing id shows "That ticket is not open in this session." Back clears the ticket query param and returns to the current week.
 
 ## audit.py
 

@@ -6,7 +6,6 @@ responses, and the close-out. Next stays off until that page's goal is logged.
 
 from __future__ import annotations
 
-import html
 import logging
 import os
 import re
@@ -133,7 +132,8 @@ def _init_state(ids: list[str]) -> None:
         if key in st.session_state:
             st.session_state[key] = st.session_state[key]
     if st.session_state.get("scenario_id") not in ids:
-        st.session_state.scenario_id = ids[0]
+        case = _query_value("case")
+        st.session_state.scenario_id = case if case in ids else ids[0]
     if "story_week" not in st.session_state:
         st.session_state.story_week = 1
     if "beat" not in st.session_state:
@@ -378,18 +378,36 @@ def _ticket_id(week: int, company: str, code: str = "") -> str:
     return f"W{int(week)}-{_ticket_slug(company, code)}"
 
 
-def _ticket_anchor(item: dict, label: str | None = None) -> str:
-    """Same-tab link. A new tab would be a new Streamlit session and lose the ticket."""
+def _query_value(name: str) -> str:
+    raw = st.query_params.get(name, "")
+    if isinstance(raw, list):
+        raw = raw[0] if raw else ""
+    return str(raw or "").strip()
+
+
+def _ticket_label(item: dict, label: str | None = None) -> str:
     ticket_id = str(item.get("id") or "")
     if label is None:
         title = str(item.get("text") or item.get("title") or "").strip()
-        label = f"{ticket_id} · {title}" if title else ticket_id
-    href = html.escape(f"?ticket={ticket_id}", quote=True)
-    return f'<a href="{href}" target="_self">{html.escape(label)}</a>'
+        return f"{ticket_id} · {title}" if title else ticket_id
+    return label
 
 
-def _show_ticket_link(item: dict, label: str | None = None) -> None:
-    st.html(f"<p>{_ticket_anchor(item, label)}</p>")
+def _open_ticket(ticket_id: str) -> None:
+    """Set the ticket in the URL without starting a new Streamlit session."""
+    st.query_params["ticket"] = ticket_id
+    case = str(st.session_state.get("scenario_id") or "").strip()
+    if case:
+        st.query_params["case"] = case
+
+
+def _show_ticket_link(item: dict, label: str | None = None, *, key: str) -> None:
+    ticket_id = str(item.get("id") or "")
+    if not ticket_id:
+        return
+    if st.button(_ticket_label(item, label), key=key):
+        _open_ticket(ticket_id)
+        st.rerun()
 
 
 def _item_line(item: dict) -> str:
@@ -397,7 +415,7 @@ def _item_line(item: dict) -> str:
     if item.get("kind") == "insight":
         return f"- **Insight:** {text}"
     if item.get("kind") == "ticket":
-        return f"- {_ticket_anchor(item)}"
+        return f"- {_ticket_label(item)}"
     key = str(item.get("key") or "")
     prefix = f"{key}:"
     if text.startswith(prefix):
@@ -406,10 +424,7 @@ def _item_line(item: dict) -> str:
 
 
 def _selected_ticket() -> str:
-    raw = st.query_params.get("ticket", "")
-    if isinstance(raw, list):
-        raw = raw[0] if raw else ""
-    return str(raw or "").strip()
+    return _query_value("ticket")
 
 
 def _find_ticket(week: int, company: str, code: str = "") -> dict | None:
@@ -445,21 +460,21 @@ def _complaint_ticket_rows(view: dict) -> list[dict]:
         total = int(stats.get("total") or 0)
         ticket_id = _ticket_id(1, company)
         title = "Request complaint detail to explain elevated invalid share"
-        rows.append(
-            {
-                "id": ticket_id,
-                "week": 1,
-                "key": ticket_id,
-                "company": company,
-                "title": title,
-                "text": str(request.get("summary") or f"{company}: {title}"),
-                "kind": "ticket",
-                "status": "Open",
-                "signature": ticket_id,
-                "message": str(request.get("message") or ""),
-                "evidence": f"{share * 100:.2f}% ({invalid} of {total})",
-            }
-        )
+        row = {
+            "id": ticket_id,
+            "week": 1,
+            "key": ticket_id,
+            "company": company,
+            "title": title,
+            "text": str(request.get("summary") or f"{company}: {title}"),
+            "kind": "ticket",
+            "status": "Open",
+            "signature": ticket_id,
+            "message": str(request.get("message") or ""),
+        }
+        if total > 0:
+            row["evidence"] = f"{share * 100:.2f}% ({invalid} of {total})"
+        rows.append(row)
     return rows
 
 
@@ -531,7 +546,9 @@ def _render_ticket(ticket_id: str, rows: list[tuple[Path, dict, str]]) -> None:
     st.markdown(f"**Title.** {item.get('title') or ''}")
     st.markdown(f"**Status.** {item.get('status') or 'Open'}")
     st.markdown(f"**Opened.** Week {int(item.get('week') or 0)}")
-    st.markdown(f"**Evidence.** {item.get('evidence') or ''}")
+    evidence = str(item.get("evidence") or "").strip()
+    if evidence:
+        st.markdown(f"**Evidence.** {evidence}")
     message = str(item.get("message") or "").strip()
     if message:
         st.markdown(message)
@@ -550,7 +567,7 @@ def _render_action_items(view: dict, week: int, step_id: str) -> None:
         return
     st.subheader("Action Items")
     for item in items:
-        _show_ticket_link(item)
+        _show_ticket_link(item, key=f"ticket-action-{item['id']}")
 
 
 def _render_carried(week: int) -> None:
@@ -566,7 +583,7 @@ def _render_carried(week: int) -> None:
     st.subheader("Still open from earlier weeks")
     for item in carried:
         if item.get("kind") == "ticket":
-            _show_ticket_link(item)
+            _show_ticket_link(item, key=f"ticket-carried-{item['id']}")
         else:
             st.markdown(_say(_item_line(item)))
 
@@ -799,9 +816,9 @@ def _render_audit(view: dict, step_id: str, scenario: dict) -> None:
             )
             for request in requests:
                 item = _find_ticket(1, str(request.get("company") or ""))
-                summary = html.escape(str(request.get("summary") or ""))
-                link = _ticket_anchor(item, str(item.get("id") or "")) if item else ""
-                st.html(f"<p><strong>{summary}</strong> {link}</p>")
+                st.markdown(f"**{request.get('summary') or ''}**")
+                if item:
+                    _show_ticket_link(item, str(item.get("id") or ""), key=f"ticket-draft-{item['id']}")
                 st.markdown(_say(str(request.get("message") or "")))
         return
     if step_id == "responses":
@@ -813,9 +830,9 @@ def _render_audit(view: dict, step_id: str, scenario: dict) -> None:
             _ensure_tickets(_issue_ticket_rows(view))
         for issue in facts.get("issues") or []:
             item = _find_ticket(2, str(issue.get("company") or ""), str(issue.get("code") or ""))
-            title = html.escape(str(issue.get("ticket") or ""))
-            link = _ticket_anchor(item, str(item.get("id") or "")) if item else ""
-            st.html(f"<p><strong>{title}</strong> {link}</p>")
+            st.markdown(f"**{issue.get('ticket') or ''}**")
+            if item:
+                _show_ticket_link(item, str(item.get("id") or ""), key=f"ticket-issue-{item['id']}")
             st.markdown(_say(issue["testimonial"]))
             st.plotly_chart(fishbone_figure(issue["branch"]), use_container_width=True)
         return
