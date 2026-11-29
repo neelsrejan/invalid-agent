@@ -42,7 +42,7 @@ def _perfect(n: int = GATE_N) -> tuple[list[dict], list[dict]]:
         {"id": f"case-{index}", "top1": True, "top3": True, "expect": "a", "evidence": "a", "keyword": "b"}
         for index in range(n)
     ]
-    graphs = [{"fidelity_ok": True} for _ in rows]
+    graphs = [{"fidelity_ok": True, "citations_ok": True, "escalate_ok": True} for _ in rows]
     return rows, graphs
 
 
@@ -70,6 +70,24 @@ def test_floor_rejects_a_partial_set():
     rows, graphs = _perfect(5)
     gaps = floor_gaps(rows, graphs)
     assert gaps == [f"scored 5 scenarios; the gate is the full set of {GATE_N}"]
+
+
+def test_floor_fails_when_citations_or_escalation_drop():
+    rows, graphs = _perfect()
+    graphs[0]["citations_ok"] = False
+    gaps = floor_gaps(rows, graphs)
+    assert any(gap.startswith("citations ") for gap in gaps)
+    graphs[1]["escalate_ok"] = False
+    gaps = floor_gaps(rows, graphs)
+    assert any(gap.startswith("escalation ") for gap in gaps)
+
+
+def test_gate_report_lands_in_out():
+    from evals.run_eval import report_path
+
+    path = report_path("", smoke=False, gate=True)
+    assert path.as_posix().endswith("out/eval_gate.md")
+    assert "evals/reports" not in path.as_posix()
 
 
 def test_gate_refuses_a_limited_run():
