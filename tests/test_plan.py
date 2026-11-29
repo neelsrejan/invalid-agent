@@ -42,6 +42,19 @@ def test_week_two_adds_the_lab_director_task_and_moves_risk():
     assert "R4" not in week0
 
 
+def test_t5_label_is_plain_and_the_owner_still_uses_the_cause_id():
+    scenario = load_scenario(ROOT / "scenarios" / "bad_lot.yaml")
+    plan = build_plan(
+        scenario,
+        {"cause": "reported_manufacturer", "level": "ROCHE DIAGNOSTICS"},
+        week=4,
+    )
+    task = next(item for item in plan["tasks"] if item["id"] == "T5")
+    assert task["owner"] == "QA"
+    assert task["name"] == "Trace the company that made the device for ROCHE DIAGNOSTICS"
+    assert "reported_manufacturer" not in task["name"]
+
+
 def test_gantt_figure_labels_each_plan_task():
     from invalid_agent.artifacts.gantt import gantt_figure
 

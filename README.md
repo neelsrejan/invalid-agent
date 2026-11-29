@@ -106,7 +106,7 @@ The guided page is the JJE chemistry-analyzer audit. The whole 2024 file is in h
 python evals/run_eval.py --backend deterministic
 ```
 
-That command rewrites `evals/reports/<date>.md`. CI runs the same script with `--limit 5 --smoke`.
+That command rewrites `evals/reports/<date>.md`. CI also runs `--limit 5 --smoke` as the fast check. The gate is `python evals/run_eval.py --backend deterministic --gate`. It scores all 22 files and fails the pull request when top-1, top-3, or numeric fidelity drops below the floors pinned on 2026-11-29 (22, 22, and 22). The workflow uploads `evals/reports/` as an Actions artifact named with the commit SHA. The count is agreement with the designed labels. It is not a clinical accuracy claim. Failure names are `docs/evals/TAXONOMY.md`. The label rules are `scenarios/LABELING.md`.
 
 ## Models
 
@@ -178,7 +178,7 @@ python -m invalid_agent.graph --scenario openfda_jje --week 4
 python evals/run_eval.py --backend deterministic
 ```
 
-That command rewrites `evals/reports/<date>.md`. CI runs the same script with `--limit 5 --smoke`.
+That command rewrites `evals/reports/<date>.md`. CI also runs `--limit 5 --smoke` as the fast check. The gate is `python evals/run_eval.py --backend deterministic --gate`. It scores all 22 files and fails the pull request when top-1, top-3, or numeric fidelity drops below the floors pinned on 2026-11-29 (22, 22, and 22). The workflow uploads `evals/reports/` as an Actions artifact named with the commit SHA. The count is agreement with the designed labels. It is not a clinical accuracy claim. Failure names are `docs/evals/TAXONOMY.md`. The label rules are `scenarios/LABELING.md`.
 
 ## Models
 
@@ -209,6 +209,7 @@ Failure notes that have to travel with the 22/22 cell:
 - The keyword ranker, which only reads the week-0 note, matched 3/22. Those three are the flat files. On the three red herrings it repeated the note. On `weak_lot` it named the lot; the evidence ranker correctly stayed at `no_single_cause`.
 - On four drift scenarios a reagent-lot stratum also cleared the bar. Top-1 stayed on the instrument.
 - Llama 3.1 8B and Llama 3.2 1B were not installed for that run. The table is two ranking policies, not two models. Do not quote it as a model-accuracy number.
+- Built Plotly charts on the close-out (a weekly rate chart with rule-1 points marked, a before/after series, and a Pareto of invalid codes) and a Gantt of the investigation plan. The numbers are computed in code. The weekly rate chart is the practice file. The public MAUDE close-out does not draw an invalid-rate chart.
 
 ## Limits
 

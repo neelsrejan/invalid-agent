@@ -24,6 +24,15 @@ jobs:
         run: python -m pytest
       - name: Eval smoke
         run: python evals/run_eval.py --backend deterministic --limit 5 --smoke
+      - name: Eval gate
+        run: python evals/run_eval.py --backend deterministic --gate
+      - name: Upload eval report
+        if: matrix.python-version == '3.12' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-report-${{ github.sha }}
+          path: evals/reports/
+          if-no-files-found: error
 
   academy-site:
     runs-on: ubuntu-latest

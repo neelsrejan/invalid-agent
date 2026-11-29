@@ -104,6 +104,46 @@ def _rate(rows: list[dict[str, Any]], key: str) -> str:
     return f"{hits}/{len(rows)} ({hits / len(rows) * 100:.1f}%)"
 
 
+# One deterministic run on 2026-11-29 scored these counts on all 22 files.
+# Mean week-0 graph time was 0.51s. The limiter is the evidence ranker and
+# the fidelity guard. The 2026-10-20 report had the same hit counts.
+# A later run fails --gate when a count drops below its floor.
+GATE_N = 22
+FLOOR_TOP1 = 22
+FLOOR_TOP3 = 22
+FLOOR_FIDELITY = 22
+
+
+def cause_failure_mode(row: dict[str, Any]) -> str:
+    """Taxonomy name for an evidence top-1 miss. Empty when the call matches."""
+    if row.get("top1"):
+        return ""
+    if "herring" in str(row.get("id") or "") and row.get("evidence") == row.get("keyword"):
+        return "overconfidence on a red herring"
+    return "wrong cause"
+
+
+def floor_gaps(rows: list[dict[str, Any]], graph_rows: list[dict[str, Any]]) -> list[str]:
+    """Names that fall short of the pinned full-set floors. Empty means the gate holds."""
+    gaps: list[str] = []
+    n = len(rows)
+    if n != GATE_N:
+        gaps.append(f"scored {n} scenarios; the gate is the full set of {GATE_N}")
+    top1 = sum(1 for row in rows if row.get("top1"))
+    top3 = sum(1 for row in rows if row.get("top3"))
+    if n == GATE_N and top1 < FLOOR_TOP1:
+        gaps.append(f"top-1 {top1}/{n} is below the floor {FLOOR_TOP1}/{GATE_N}")
+    if n == GATE_N and top3 < FLOOR_TOP3:
+        gaps.append(f"top-3 {top3}/{n} is below the floor {FLOOR_TOP3}/{GATE_N}")
+    if len(graph_rows) != n or n == 0:
+        gaps.append("numeric fidelity was not scored on every scenario")
+    else:
+        fidelity = sum(1 for row in graph_rows if row.get("fidelity_ok"))
+        if n == GATE_N and fidelity < FLOOR_FIDELITY:
+            gaps.append(f"numeric fidelity {fidelity}/{n} is below the floor {FLOOR_FIDELITY}/{GATE_N}")
+    return gaps
+
+
 def run_graph_checks(scenario_name: str, out_dir: Path) -> dict[str, Any]:
     """Week-0 graph: fidelity, citations, escalation, latency."""
     from invalid_agent.graph import run_case
@@ -176,7 +216,13 @@ def _probe_ollama() -> str:
         return f"unavailable ({type(exc).__name__})"
 
 
-def render_report(rows: list[dict[str, Any]], graph_rows: list[dict[str, Any]], backend: str) -> str:
+def render_report(
+    rows: list[dict[str, Any]],
+    graph_rows: list[dict[str, Any]],
+    backend: str,
+    *,
+    gate: bool = False,
+) -> str:
     holdout = [row for row in rows if row["holdout"]]
     seen = [row for row in rows if not row["holdout"]]
     misses = [row for row in rows if not row["top1"]]
@@ -215,7 +261,8 @@ def render_report(rows: list[dict[str, Any]], graph_rows: list[dict[str, Any]], 
     else:
         lines.append("Evidence top-1 misses:")
         for row in misses:
-            lines.append(f"- {row['id']}: expected {row['expect']}, called {row['evidence']}.")
+            mode = cause_failure_mode(row)
+            lines.append(f"- {row['id']} ({mode}): expected {row['expect']}, called {row['evidence']}.")
     lines.append("")
     lines.append(f"Keyword top-1 missed {len(keyword_misses)} of {len(rows)}. Those misses are the point of the comparison:")
     for row in keyword_misses:
@@ -249,6 +296,22 @@ def render_report(rows: list[dict[str, Any]], graph_rows: list[dict[str, Any]], 
                 "",
             ]
         )
+    if gate:
+        lines.extend(
+            [
+                "## CI gate",
+                "",
+                "Floors were pinned from the deterministic run on 2026-11-29. "
+                f"n = {GATE_N}. Top-1 floor {FLOOR_TOP1}. Top-3 floor {FLOOR_TOP3}. "
+                f"Numeric fidelity floor {FLOOR_FIDELITY}.",
+                "A later run fails when a count drops below its floor.",
+                "The count is agreement with the designed labels in `scenarios/`. "
+                "It is not a clinical accuracy claim.",
+                "Failure names are in `docs/evals/TAXONOMY.md`. "
+                "How the labels were set is in `scenarios/LABELING.md`.",
+                "",
+            ]
+        )
     lines.append(_model_section(backend))
     lines.append("Synthetic data. Not a medical device.")
     lines.append("")
@@ -263,10 +326,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--backend", default="deterministic", choices=["deterministic", "ollama", "llamacpp"])
     parser.add_argument("--limit", type=int, default=0, help="Score only the first N scenarios. 0 means all.")
     parser.add_argument("--smoke", action="store_true", help="Write under out/ and exit 1 on an evidence or fidelity miss.")
+    parser.add_argument("--gate", action="store_true", help="Score all 22 scenarios and exit 1 below the pinned floors.")
     parser.add_argument("--skip-graph", action="store_true", help="Rank only. Used by unit tests.")
     parser.add_argument("--out", default="", help="Report path. Default: evals/reports/<date>.md or out/eval_smoke.md.")
     args = parser.parse_args(argv)
 
+    if args.gate and args.limit:
+        print("--gate scores the full set. Drop --limit.", file=sys.stderr)
+        return 1
+    if args.gate and args.skip_graph:
+        print("--gate scores numeric fidelity. Drop --skip-graph.", file=sys.stderr)
+        return 1
     paths = scenario_paths()
     if args.limit:
         paths = paths[: args.limit]
@@ -279,7 +349,7 @@ def main(argv: list[str] | None = None) -> int:
             checked["id"] = row["id"]
             graph_rows.append(checked)
             row.update(checked)
-    report = render_report(rows, graph_rows, args.backend)
+    report = render_report(rows, graph_rows, args.backend, gate=args.gate)
     if args.out:
         destination = Path(args.out)
     elif args.smoke:
@@ -290,6 +360,13 @@ def main(argv: list[str] | None = None) -> int:
     destination.write_text(report, encoding="utf-8")
     print(report)
     print(f"Wrote {destination}")
+    if args.gate:
+        gaps = floor_gaps(rows, graph_rows)
+        if gaps:
+            print("Eval gate failed:", file=sys.stderr)
+            for gap in gaps:
+                print(f"- {gap}", file=sys.stderr)
+            return 1
     if args.smoke:
         if any(not row["top1"] for row in rows):
             return 1
