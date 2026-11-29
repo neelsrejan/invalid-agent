@@ -1,10 +1,15 @@
 """Jira Cloud Free adapter.
 
 No credentials → dry-run JSON on disk. The graph never opens a socket in
-that mode. With ``JIRA_BASE_URL``, ``JIRA_EMAIL``, and ``JIRA_API_TOKEN``
-set, ``LiveJira`` posts to ``/rest/api/3/issue``. A transport failure is
-recorded on the payload and does not raise, so the rest of the case still
-finishes. The token is not part of ``__repr__``.
+that mode. With ``JIRA_BASE_URL`` (or ``JIRA_SITE``), ``JIRA_EMAIL``, and
+``JIRA_API_TOKEN`` set, ``LiveJira`` posts to ``/rest/api/3/issue``. A
+transport failure is recorded on the payload and does not raise, so the
+rest of the case still finishes. The token is not part of ``__repr__``.
+
+``TicketBoard`` is the guided-page client: create, search, comment,
+transition, and link. The page calls it only from an explicit button.
+Comments carry an ``[inv-sync:ticket:step]`` marker so a repeat click does
+not post or transition again.
 """
 
 from __future__ import annotations
@@ -25,6 +30,19 @@ def _adf(text: str) -> dict[str, Any]:
         "type": "doc",
         "version": 1,
         "content": [{"type": "paragraph", "content": [{"type": "text", "text": text}]}],
+    }
+
+
+def _adf_lines(text: str) -> dict[str, Any]:
+    """One paragraph per line. Jira Cloud rejects a raw newline inside a text node."""
+    rows = str(text or "").split("\n") or [" "]
+    return {
+        "type": "doc",
+        "version": 1,
+        "content": [
+            {"type": "paragraph", "content": [{"type": "text", "text": line if line else " "}]}
+            for line in rows
+        ],
     }
 
 
@@ -176,6 +194,376 @@ class ReadOnlyJira:
             record["note"] = "No live issues yet. The owner runs: python -m invalid_agent.integrations.jira seed"
         _write(self.path, record)
         return record
+
+
+EPIC_SUMMARY = "Manufacturer complaint tickets (independent review)"
+COMPLAINT_LABEL = "manufacturer-complaint"
+CREATE_LIMIT = 25
+
+
+def review_marker(ticket_id: str, step: str) -> str:
+    """Hidden comment tag. A later sync skips the step when this text is already there."""
+    return f"[inv-sync:{ticket_id}:{step}]"
+
+
+def ticket_label(ticket_id: str, case_id: str) -> str:
+    """One Jira label per in-app ticket and case, so a search can reuse the issue."""
+    def safe(value: str) -> str:
+        return "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in value)
+
+    return f"inv-ticket-{safe(str(ticket_id))}-{safe(str(case_id or 'case'))}"
+
+
+def _transition_id(options: list[Any], status_name: str) -> str:
+    target = status_name.casefold()
+    for item in options:
+        if not isinstance(item, dict):
+            continue
+        dest = str((item.get("to") or {}).get("name") or "")
+        label = str(item.get("name") or "")
+        if dest.casefold() == target or label.casefold() == target:
+            return str(item.get("id") or "")
+    return ""
+
+
+def _adf_text(node: Any) -> str:
+    if isinstance(node, dict):
+        if node.get("type") == "text":
+            return str(node.get("text") or "")
+        return "".join(_adf_text(child) for child in node.get("content") or [])
+    if isinstance(node, list):
+        return "".join(_adf_text(child) for child in node)
+    return ""
+
+
+class TicketBoard:
+    """Jira Cloud REST v3 board for the guided-week tickets.
+
+    Methods are create, search, comment, transition, and link. Nothing here
+    runs until one of those is called. Transition ids come from
+    ``GET /issue/{key}/transitions``. The link type is the site's "relates"
+    type, discovered from ``/issueLinkType``.
+    """
+
+    def __init__(self, settings: Settings, transport: Transport | None = None, create_limit: int = CREATE_LIMIT) -> None:
+        self.project = settings.jira_project_key or "INV"
+        self.site = (settings.jira_base_url or "").rstrip("/")
+        self.create_limit = create_limit
+        self._email = settings.jira_email
+        self._token = settings.jira_api_token
+        self._transport = transport or HttpxTransport(self.site, self._email, self._token)
+        self._fields: dict[str, str] | None = None
+        self._relates: str = ""
+
+    def __repr__(self) -> str:
+        return f"TicketBoard(project={self.project!r}, site={self.site!r})"
+
+    def browse(self, key: str) -> str:
+        if not key or not self.site:
+            return ""
+        return f"{self.site}/browse/{key}"
+
+    def search(self, jql: str) -> list[dict[str, Any]]:
+        payload = self._transport.request(
+            "POST",
+            "/rest/api/3/search/jql",
+            {"jql": jql, "maxResults": 50, "fields": ["summary", "labels", "status", "issuetype"]},
+        )
+        issues = payload.get("issues") if isinstance(payload, dict) else None
+        return list(issues) if isinstance(issues, list) else []
+
+    def create(self, fields: dict[str, Any]) -> dict[str, str]:
+        payload = self._transport.request("POST", "/rest/api/3/issue", {"fields": fields})
+        if not isinstance(payload, dict):
+            return {"id": "", "key": ""}
+        return {"id": str(payload.get("id") or ""), "key": str(payload.get("key") or "")}
+
+    def comment(self, key: str, text: str) -> None:
+        self._transport.request("POST", f"/rest/api/3/issue/{key}/comment", {"body": _adf_lines(text)})
+
+    def transition(self, key: str, status_name: str) -> dict[str, Any]:
+        """Move to ``status_name`` using a transition id returned by the site."""
+        return self._transition(key, status_name, hop=True)
+
+    def _transition(self, key: str, status_name: str, *, hop: bool) -> dict[str, Any]:
+        current = self._transport.request("GET", f"/rest/api/3/issue/{key}?fields=status", None)
+        status = ""
+        if isinstance(current, dict):
+            status = str(((current.get("fields") or {}).get("status") or {}).get("name") or "")
+        if status.casefold() == status_name.casefold():
+            return {"ok": True, "action": "already", "key": key}
+        listed = self._transport.request("GET", f"/rest/api/3/issue/{key}/transitions", None)
+        options = (listed.get("transitions") if isinstance(listed, dict) else None) or []
+        chosen = _transition_id(options, status_name)
+        if not chosen and hop and status_name.casefold() == "done":
+            via = _transition_id(options, "In Progress")
+            if via:
+                self._transport.request(
+                    "POST",
+                    f"/rest/api/3/issue/{key}/transitions",
+                    {"transition": {"id": via}},
+                )
+                return self._transition(key, status_name, hop=False)
+        if not chosen:
+            return {"ok": False, "action": "error", "key": key, "error": "NoTransition"}
+        self._transport.request(
+            "POST",
+            f"/rest/api/3/issue/{key}/transitions",
+            {"transition": {"id": chosen}},
+        )
+        return {"ok": True, "action": "transitioned", "key": key, "to": status_name}
+
+    def link(self, left: str, right: str) -> dict[str, Any]:
+        """Relate two issues. A second call for the same pair does not post."""
+        if not left or not right or left == right:
+            return {"ok": True, "action": "skipped", "key": left}
+        current = self._transport.request("GET", f"/rest/api/3/issue/{left}?fields=issuelinks", None)
+        links = ((current.get("fields") or {}).get("issuelinks") if isinstance(current, dict) else None) or []
+        for row in links:
+            if not isinstance(row, dict):
+                continue
+            for side in ("inwardIssue", "outwardIssue"):
+                if str((row.get(side) or {}).get("key") or "") == right:
+                    return {"ok": True, "action": "skipped", "key": left}
+        self._transport.request(
+            "POST",
+            "/rest/api/3/issueLink",
+            {
+                "type": {"name": self._relates_name()},
+                "inwardIssue": {"key": left},
+                "outwardIssue": {"key": right},
+            },
+        )
+        return {"ok": True, "action": "linked", "key": left}
+
+    def add_labels(self, key: str, labels: list[str]) -> dict[str, Any]:
+        wanted = [label for label in labels if label]
+        if not wanted:
+            return {"ok": True, "action": "skipped", "key": key}
+        self._transport.request(
+            "PUT",
+            f"/rest/api/3/issue/{key}",
+            {"update": {"labels": [{"add": label} for label in wanted]}},
+        )
+        return {"ok": True, "action": "labeled", "key": key}
+
+    def file_ticket(
+        self,
+        *,
+        ticket_id: str,
+        case_id: str,
+        summary: str,
+        description: str,
+        creates_used: int,
+        extra_labels: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Create a Task under the complaint epic, or reuse the issue with this ticket's label."""
+        try:
+            return self._file_ticket(
+                ticket_id=ticket_id,
+                case_id=case_id,
+                summary=summary,
+                description=description,
+                creates_used=creates_used,
+                extra_labels=extra_labels or [],
+            )
+        except Exception as exc:
+            return self._failure(exc)
+
+    def sync_step(
+        self,
+        *,
+        ticket_id: str,
+        key: str,
+        step: str,
+        body: str,
+        status: str = "",
+        labels: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Comment, label, and maybe transition. Skip all three when the marker is already on the issue."""
+        try:
+            return self._sync_step(
+                ticket_id=ticket_id,
+                key=key,
+                step=step,
+                body=body,
+                status=status,
+                labels=labels or [],
+            )
+        except Exception as exc:
+            return self._failure(exc, key=key)
+
+    def _file_ticket(
+        self,
+        *,
+        ticket_id: str,
+        case_id: str,
+        summary: str,
+        description: str,
+        creates_used: int,
+        extra_labels: list[str],
+    ) -> dict[str, Any]:
+        label = ticket_label(ticket_id, case_id)
+        found = self.search(f'project = {self.project} AND labels = "{label}"')
+        for issue in found:
+            labels = (issue.get("fields") or {}).get("labels") or []
+            issue_key = str(issue.get("key") or "")
+            if label in labels and issue_key:
+                return self._ok("reused", issue_key, creates=0)
+        epic_key = self._find_epic()
+        needed = 1 if epic_key else 2
+        if creates_used + needed > self.create_limit:
+            return {
+                "ok": False,
+                "action": "rate-limited",
+                "key": "",
+                "creates": 0,
+                "error": "RateLimit",
+                "limit": self.create_limit,
+                "url": "",
+            }
+        creates = 0
+        if not epic_key:
+            epic_key = self._create_epic()
+            creates += 1
+        fields: dict[str, Any] = {
+            "project": {"key": self.project},
+            "summary": summary[:255],
+            "issuetype": {"name": "Task"},
+            "labels": [COMPLAINT_LABEL, label, *extra_labels],
+            "description": _adf_lines(description),
+        }
+        fields.update(self._epic_link(epic_key))
+        created = self.create(fields)
+        creates += 1
+        return self._ok("created", created.get("key", ""), creates=creates)
+
+    def _sync_step(
+        self,
+        *,
+        ticket_id: str,
+        key: str,
+        step: str,
+        body: str,
+        status: str,
+        labels: list[str],
+    ) -> dict[str, Any]:
+        marker = review_marker(ticket_id, step)
+        if any(marker in text for text in self._comment_texts(key)):
+            return self._ok("skipped", key, creates=0)
+        moved = ""
+        if status:
+            result = self.transition(key, status)
+            if not result.get("ok"):
+                result["creates"] = 0
+                result["url"] = self.browse(key)
+                return result
+            if result.get("action") == "transitioned":
+                moved = status
+        if labels:
+            self.add_labels(key, labels)
+        text = body.strip()
+        self.comment(key, f"{text}\n{marker}" if text else marker)
+        action = "commented" if not moved else f"commented and moved to {moved}"
+        return self._ok(action, key, creates=0)
+
+    def _find_epic(self) -> str:
+        jql = f'project = {self.project} AND issuetype = Epic AND summary ~ "Manufacturer complaint tickets"'
+        for issue in self.search(jql):
+            summary = str((issue.get("fields") or {}).get("summary") or "")
+            if summary == EPIC_SUMMARY:
+                return str(issue.get("key") or "")
+        return ""
+
+    def _create_epic(self) -> str:
+        fields: dict[str, Any] = {
+            "project": {"key": self.project},
+            "summary": EPIC_SUMMARY,
+            "issuetype": {"name": "Epic"},
+            "labels": [COMPLAINT_LABEL],
+            "description": _adf_lines("Independent review tickets for manufacturer complaint data."),
+        }
+        epic_name = self._field_map().get("Epic Name")
+        if epic_name:
+            fields[epic_name] = EPIC_SUMMARY
+        return self.create(fields).get("key", "")
+
+    def _epic_link(self, epic_key: str) -> dict[str, Any]:
+        if not epic_key:
+            return {}
+        epic_link = self._field_map().get("Epic Link")
+        if epic_link:
+            return {epic_link: epic_key}
+        return {"parent": {"key": epic_key}}
+
+    def _field_map(self) -> dict[str, str]:
+        if self._fields is not None:
+            return self._fields
+        try:
+            payload = self._transport.request("GET", "/rest/api/3/field", None)
+        except Exception:
+            self._fields = {}
+            return self._fields
+        found: dict[str, str] = {}
+        if isinstance(payload, list):
+            for item in payload:
+                if isinstance(item, dict) and item.get("name") and item.get("id"):
+                    found[str(item["name"])] = str(item["id"])
+        self._fields = found
+        return found
+
+    def _relates_name(self) -> str:
+        if self._relates:
+            return self._relates
+        try:
+            payload = self._transport.request("GET", "/rest/api/3/issueLinkType", None)
+        except Exception:
+            self._relates = "Relates"
+            return self._relates
+        types = payload.get("issueLinkTypes") if isinstance(payload, dict) else None
+        for item in types or []:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "")
+            if "relat" in name.casefold():
+                self._relates = name
+                return name
+        self._relates = "Relates"
+        return self._relates
+
+    def _comment_texts(self, key: str) -> list[str]:
+        payload = self._transport.request("GET", f"/rest/api/3/issue/{key}/comment?maxResults=100", None)
+        rows = payload.get("comments") if isinstance(payload, dict) else None
+        texts = []
+        for row in rows or []:
+            if isinstance(row, dict):
+                texts.append(_adf_text(row.get("body")))
+        return texts
+
+    def _ok(self, action: str, key: str, *, creates: int) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "action": action,
+            "key": key,
+            "creates": creates,
+            "url": self.browse(key),
+            "error": "",
+        }
+
+    def _failure(self, exc: Exception, key: str = "") -> dict[str, Any]:
+        detail = f"{type(exc).__name__}: {exc}"
+        for secret in (self._email, self._token):
+            if secret:
+                detail = detail.replace(str(secret), "***")
+        return {
+            "ok": False,
+            "action": "error",
+            "key": key,
+            "creates": 0,
+            "error": type(exc).__name__,
+            "detail": detail[:300],
+            "url": self.browse(key),
+        }
 
 
 def doctor(settings: Settings, transport: Transport | None = None) -> dict[str, Any]:

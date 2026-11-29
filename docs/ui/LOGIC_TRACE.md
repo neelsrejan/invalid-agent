@@ -6,33 +6,49 @@ There is no week switcher. The hosted picker lists JJE only.
 
 ## main
 
-`main` (`app/streamlit_app.py:720`) loads dotenv and Streamlit secrets, then `load_settings`. The banner is `PUBLIC_BANNER` or `PRACTICE_BANNER`. `_scenarios` (`app/streamlit_app.py:113`) lists cases. On the hosted app that returns only `cases/openfda_jje.yaml`. A local run appends that file after every `scenarios/*.yaml` file.
+`main` (`app/streamlit_app.py:1283`) loads dotenv and Streamlit secrets, then `load_settings`. The banner is `PUBLIC_BANNER` or `PRACTICE_BANNER`. `_scenarios` (`app/streamlit_app.py:123`) lists cases. On the hosted app that returns only `cases/openfda_jje.yaml`. A local run appends that file after every `scenarios/*.yaml` file.
 
-`ensure_checkout` (`src/invalid_agent/fresh.py:120`) drops stale `invalid_agent` modules. `note_imports` is `src/invalid_agent/fresh.py:149`. `main` calls `_init_state` and `_render_guided`. `main()` runs at import so `streamlit run` and AppTest both enter here.
+`ensure_checkout` (`src/invalid_agent/fresh.py:135`) drops stale `invalid_agent` modules. `note_imports` is `src/invalid_agent/fresh.py:164`. `main` calls `_init_state` and `_render_guided`. `main()` runs at import so `streamlit run` and AppTest both enter here.
 
 ## _init_state
 
-`_init_state` (`app/streamlit_app.py`). Keys in `_KEPT_KEYS` are re-assigned when already present. `story_week` cannot rise above `unlocked_week`, and `unlocked_week` cannot rise above 4. Changing `scenario_id` clears the story and locks the walk back to week 1. On a fresh session, if `scenario_id` is not already set, `?case=` selects the case when that id is in the list; otherwise the first listed case is used.
+`_init_state` (`app/streamlit_app.py:132`). Keys in `_KEPT_KEYS` are re-assigned when already present. `story_week` cannot rise above `unlocked_week`, and `unlocked_week` cannot rise above 4. Changing `scenario_id` clears the story and locks the walk back to week 1. On a fresh session, if `scenario_id` is not already set, `?case=` selects the case when that id is in the list; otherwise the first listed case is used.
 
 ## _render_guided
 
-`_render_guided` (`app/streamlit_app.py:681`) loads one week view through `_week_view` (`app/streamlit_app.py:220`), which calls `build_week_view` (`src/invalid_agent/ui/story.py:59`). A load failure logs the exception type and shows one fixed sentence. Every week shows the case title as plain text. There is no case selectbox, and the view is not loaded a second time.
+`_render_guided` (`app/streamlit_app.py:1240`) loads one week view through `_week_view` (`app/streamlit_app.py:239`), which calls `build_week_view` (`src/invalid_agent/ui/story.py:59`). A load failure logs the exception type and shows one fixed sentence. Every week shows the case title as plain text. There is no case selectbox, and the view is not loaded a second time.
 
 The title comes from `progress_label` (`src/invalid_agent/ui/guide.py:61`) and `GUIDE_STEPS` (`src/invalid_agent/ui/guide.py:26`). The four ids are `eda`, `pareto`, `responses`, `closeout`.
 
-`_render_audit` (`app/streamlit_app.py:551`) draws that week's table, chart, and note. Week 2 draws one Pareto chart per flagged company (bars plus a cumulative line). `_render_talk` (`app/streamlit_app.py:403`) is on every week. `_nav` (`app/streamlit_app.py:648`) draws Back, Show me, and Next. Next is disabled until the week is done. Leaving week 1 logs the data-request tickets. Leaving week 2 logs the statement-and-triage tickets. Those messages are shown in the app and are not sent.
+`_scroll_to_week` (`app/streamlit_app.py:1221`) runs a `components.html` script once when `story_week` changes. A later rerun on the same week does not emit the script, so Show me, talk, and opening a ticket do not jump the page. A case change clears the remembered week so the next case opens at the top.
 
-The week view cache key is `_VIEW_SCHEMA` (`app/streamlit_app.py:216`). Press Reboot app once after a deploy that changes the view.
+`_render_audit` (`app/streamlit_app.py:1050`) draws that week's table, chart, and note. Every chart and table gets a stable key from the week, the step, and the company or code, so two fishbone diagrams on the same branch do not share a Streamlit element id. Week 2 draws one Pareto chart per flagged company (bars plus a cumulative line). `_render_talk` (`app/streamlit_app.py:924`) is on every week. `_nav` (`app/streamlit_app.py:1188`) draws Back, Show me, and Next. Next is disabled until the week is done. Leaving week 1 logs the data-request tickets. Leaving week 2 logs the statement-and-triage tickets. Those messages are shown in the app and are not sent.
+
+The week view cache key is `_VIEW_SCHEMA` (`app/streamlit_app.py:235`). Press Reboot app once after a deploy that changes the view.
 
 ## Tickets and Action Items
 
-Ticket IDs are `W{week}-{company-slug}` on week 1 and `W{week}-{company-slug}-{code}` on week 2 (`_ticket_id`). `_render_action_items` draws the Week 1 "Action Items" heading only after the `eda` part is done (`meets_goal` or Show me), one complaint-detail ticket per flagged company, before the week-1 Next button. `_ensure_tickets` skips an id that is already in `open_items`, so a rerun does not duplicate tickets.
+Ticket IDs stay `W{week}-{company-slug}` on week 1 and `W{week}-{company-slug}-{code}` on week 2 (`_ticket_id`, `app/streamlit_app.py:389`). The visible title is `W<n> (Independent review to <Company>): <plain title>` (`_review_title`, `app/streamlit_app.py:396`). Week 1's plain title is `Data alert: field validity issue above 1%`. A coded issue uses `Data alert:` plus `code_phrase` (`src/invalid_agent/ui/plain.py:322`), so `INV-MECH` reads as a mechanical problem. The same string is the Action Item button, the draft heading, the week-3 issue heading, the carried ticket, and the ticket page subheader. The id stays on the ticket page as **Id.**
+
+`_render_action_items` (`app/streamlit_app.py:870`) draws the Week 1 "Action Items" heading only after the `eda` part is done (`meets_goal` or Show me), one complaint-detail ticket per flagged company, before the week-1 Next button. `_ensure_tickets` skips an id that is already in `open_items`, so a rerun does not duplicate tickets.
 
 A ticket is opened in the same Streamlit session by a button that sets `st.query_params` to `case=<scenario_id>` and `ticket=<id>`. That updates the URL without starting a new session, so `story_week`, `done_parts`, `open_items`, and chat stay put. A cold visit (fresh session or shared URL) is read in `_init_state`: if `scenario_id` is not already set, `?case=` selects the case, then `_ticket_record` looks in `open_items` and otherwise rebuilds the row from that case's week-1 view (`_case_view`, `_complaint_ticket_rows`, `_issue_ticket_rows`). Evidence is left off a complaint ticket when the company total is 0. A missing id shows "That ticket is not open in this session." Back clears the ticket query param and returns to the current week.
 
+## Jira integration
+
+Jira Cloud is the system of record for the manufacturer-complaint tickets. The page is the front end. `TicketBoard` (`src/invalid_agent/integrations/jira.py`) is the client behind create, search, comment, transition, and link. `make_client` is still the read-only client for the investigation graph. The week page does not use it to file these tickets.
+
+REST v3, basic auth. The site is `JIRA_BASE_URL`, or `JIRA_SITE` when that is the name in the secrets. `JIRA_EMAIL` and `JIRA_API_TOKEN` (or `JIRA_TOKEN`) complete the triple. `JIRA_PROJECT_KEY` defaults to `INV`. Nothing is read from a committed file. With any of the three missing, `jira_enabled` is false, the file and sync buttons stay hidden, and the caption says the tickets stay in the app.
+
+Nothing is filed on page load. Week 1 Action Items have "File in Jira" and "File all in Jira". Week 2 "Sync drafts to Jira" comments the draft and moves the company issue to In Progress, then creates each cause ticket and links it with the site's relates type. Week 3 "Sync findings to Jira" comments the fishbone branch and the response evidence and adds a `root-cause-<CODE>` label. Week 4 "Resolve in Jira" comments the close-out and moves the issue to Done. Transition ids come from `GET /rest/api/3/issue/{key}/transitions`, matched on the destination status name or the transition name. Epic Name and Epic Link are discovered from `GET /rest/api/3/field`. A team-managed site with no Epic Link field uses `parent` instead. The epic summary is `Manufacturer complaint tickets (independent review)`, found by search before it is created.
+
+Idempotency: each task is labeled `manufacturer-complaint` and `inv-ticket-<id>-<case>`. A later click searches that label and reuses the key. Each comment ends with `[inv-sync:<ticket>:<step>]`. If that marker is already on the issue, the comment, the label update, and the transition are skipped. A status that is already the target does not post a transition. Creates are capped at 25 per session. Reuse does not count. A transport error is returned to the page and does not include the token.
+
+The session keeps `jira_keys`, `jira_creates`, and `jira_activity`. The "Jira activity" panel lists the key, the action, and the browse link for what this session pushed. A click also shows `Jira updated: INV-123 commented and moved to In Progress` with that link.
+
 ## audit.py
 
-`company_table` (`src/invalid_agent/ui/audit.py:47`) is one row per company. Share is invalid rows divided by total rows. A company with fewer than 100 reports is too few to judge. `cause_set_for` (`src/invalid_agent/ui/audit.py:146`) is the smallest top-of-Pareto set that brings the company to 1% or under. When the last slot is a tie, the set records every code at that count. `show_me_fact` (`src/invalid_agent/ui/audit.py:332`) is the sentence Show me logs. `hints_for` (`src/invalid_agent/ui/audit.py:366`) returns no lines.
+`company_table` (`src/invalid_agent/ui/audit.py:44`) is one row per company. Share is invalid rows divided by total rows. A company with fewer than 100 reports is too few to judge. `cause_set_for` (`src/invalid_agent/ui/audit.py:143`) is the smallest top-of-Pareto set that brings the company to 1% or under. When the last slot is a tie, the set records every code at that count. `show_me_fact` (`src/invalid_agent/ui/audit.py:332`) is the sentence Show me logs. `hints_for` (`src/invalid_agent/ui/audit.py:366`) returns no lines.
 
 ## Week 1 judge
 

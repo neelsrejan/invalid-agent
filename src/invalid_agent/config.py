@@ -158,9 +158,9 @@ class Settings:
 def load_settings() -> Settings:
     """Build settings from the environment.
 
-    Jira aliases from the build plan (``JIRA_URL``, ``JIRA_TOKEN``) are
-    accepted. The names ``JIRA_BASE_URL`` and ``JIRA_API_TOKEN`` win when
-    both are set.
+    Jira aliases from the build plan (``JIRA_SITE``, ``JIRA_URL``,
+    ``JIRA_TOKEN``) are accepted. The names ``JIRA_BASE_URL`` and
+    ``JIRA_API_TOKEN`` win when both are set.
     """
     backend = _env("LLM_BACKEND", "deterministic").lower()
     if backend in {"rules", "rules-only", "mock"}:
@@ -175,7 +175,7 @@ def load_settings() -> Settings:
         ollama_host=_env("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/"),
         llm_model=_env("LLM_MODEL", DEFAULT_LLM_MODEL),
         llamacpp_model_path=_env("LLAMACPP_MODEL_PATH"),
-        jira_base_url=(_env("JIRA_BASE_URL") or _env("JIRA_URL")).rstrip("/"),
+        jira_base_url=(_env("JIRA_BASE_URL") or _env("JIRA_SITE") or _env("JIRA_URL")).rstrip("/"),
         jira_email=_env("JIRA_EMAIL"),
         jira_api_token=_env("JIRA_API_TOKEN") or _env("JIRA_TOKEN"),
         jira_project_key=_env("JIRA_PROJECT_KEY", "INV"),

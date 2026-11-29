@@ -28,6 +28,8 @@ def _jje_frame():
 def _boot(monkeypatch):
     import streamlit as st
 
+    for key in ("JIRA_BASE_URL", "JIRA_SITE", "JIRA_URL", "JIRA_EMAIL", "JIRA_API_TOKEN", "JIRA_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
     scenario, frame = _jje_frame()
     monkeypatch.setattr("invalid_agent.data.frame.load_frame", lambda _scenario: frame)
     st.cache_data.clear()
@@ -60,6 +62,9 @@ def test_action_items_follow_the_goal_and_link_to_a_ticket(monkeypatch):
     assert not app.exception, app.exception
     visible = _visible(app)
     assert "Action Items" in visible
+    assert "W1 (Independent review to Roche): Data alert: field validity issue above 1%" in visible
+    assert "Jira isn't configured. These tickets stay in the app." in visible
+    assert not any(str(button.key or "").startswith("jira-") for button in app.button)
     for name in expected:
         assert name in visible
     ids = _week1_ids(app)
@@ -111,6 +116,7 @@ def test_action_items_follow_the_goal_and_link_to_a_ticket(monkeypatch):
     visible = _visible(app)
     assert "Still open from earlier weeks" in visible
     assert "Draft requests to manufacturers (from the independent data reviewer, not sent)" in visible
+    assert "W1 (Independent review to Roche): Data alert: field validity issue above 1%" in visible
     assert "independent reviewer of the public field data" in visible
     assert "They are not sent." in visible
     assert "Ticket (Ticket)" not in visible
@@ -159,6 +165,8 @@ def _fresh_app(monkeypatch, query: dict[str, str]):
     monkeypatch.setenv("DATA_BACKEND", "synthetic")
     monkeypatch.setenv("LLM_BACKEND", "deterministic")
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    for key in ("JIRA_BASE_URL", "JIRA_SITE", "JIRA_URL", "JIRA_EMAIL", "JIRA_API_TOKEN", "JIRA_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
     st.cache_data.clear()
     app = AppTest.from_file(str(ROOT / "app" / "streamlit_app.py"), default_timeout=180)
     for key, value in query.items():
@@ -204,6 +212,72 @@ def test_cold_ticket_url_reads_case_query_param(monkeypatch):
     assert evidence in fresh
     assert "not open in this session" not in fresh
     assert "0.00% (0 of 0)" not in fresh
+
+
+def test_scroll_marker_follows_the_week_and_stays_on_a_rerun(monkeypatch):
+    _scenario, _frame, app = _boot(monkeypatch)
+    assert app.session_state["_scroll_week"] == 1
+    app.run()
+    assert not app.exception, app.exception
+    assert app.session_state["_scroll_week"] == 1
+    app.session_state["unlocked_week"] = 2
+    app.session_state["story_week"] = 2
+    app.run()
+    assert not app.exception, app.exception
+    assert app.session_state["_scroll_week"] == 2
+    app.session_state["talk_nonce"] = int(app.session_state["talk_nonce"]) + 1
+    app.run()
+    assert app.session_state["_scroll_week"] == 2
+    assert app.session_state["story_week"] == 2
+
+
+def test_week_three_renders_when_fishbones_share_a_branch(monkeypatch):
+    _scenario, _frame, app = _boot(monkeypatch)
+    app.session_state["unlocked_week"] = 4
+    app.session_state["story_week"] = 3
+    app.run()
+    assert not app.exception, app.exception
+    visible = _visible(app)
+    assert "Company notes and cause diagrams" in visible
+    assert "Independent review to" in visible
+    assert "Data alert:" in visible
+    assert "Sync findings to Jira" not in visible
+
+
+def test_every_case_week_and_step_renders(monkeypatch):
+    import streamlit as st
+
+    import invalid_agent.data.frame as frame_mod
+
+    _scenario, frame = _jje_frame()
+    real_load = frame_mod.load_frame
+
+    def route(spec):
+        if str(spec.get("data_backend") or "") == "openfda":
+            return frame
+        return real_load(spec)
+
+    monkeypatch.setattr(frame_mod, "load_frame", route)
+    for key in ("JIRA_BASE_URL", "JIRA_SITE", "JIRA_URL", "JIRA_EMAIL", "JIRA_API_TOKEN", "JIRA_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+    st.cache_data.clear()
+    app = _run_app(monkeypatch)
+    case_ids = sorted(path.stem for path in (ROOT / "scenarios").glob("*.yaml"))
+    case_ids.append("openfda_jje")
+    assert "bad_lot" in case_ids
+    for case_id in case_ids:
+        for week in (1, 2, 3, 4):
+            app.session_state["scenario_id"] = case_id
+            app.session_state["locked_case"] = case_id
+            app.session_state["unlocked_week"] = 4
+            app.session_state["story_week"] = week
+            app.session_state["finished"] = False
+            app.session_state["done_parts"] = []
+            app.run()
+            assert not app.exception, (case_id, week, app.exception)
+            visible = _visible(app)
+            assert "cannot load" not in visible
+            assert f"Week {week} of 4" in visible
 
 
 def test_cold_ticket_without_case_stays_on_the_default_scenario(monkeypatch):
