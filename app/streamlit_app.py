@@ -6,8 +6,10 @@ responses, and the close-out. Next stays off until that page's goal is logged.
 
 from __future__ import annotations
 
+import html
 import logging
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -25,7 +27,7 @@ with checkout(_SRC):
     import pandas as pd
     import streamlit as st
 
-    from invalid_agent.artifacts.charts import company_share_figure, fishbone_figure, pareto_figure
+    from invalid_agent.artifacts.charts import company_share_figure, fishbone_figure, pareto_figure, pareto_key
     from invalid_agent.config import find_repo_root, load_settings
     from invalid_agent.llm import ToolCaller
     from invalid_agent.data.frame import load_frame
@@ -364,16 +366,191 @@ def _say(text: str) -> str:
     return gloss_once(str(text or ""), seen)
 
 
+def _ticket_slug(company: str, code: str = "") -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", str(company or "").casefold()).strip("-") or "company"
+    if code:
+        extra = re.sub(r"[^a-z0-9]+", "-", str(code).casefold()).strip("-")
+        return f"{slug}-{extra}"
+    return slug
+
+
+def _ticket_id(week: int, company: str, code: str = "") -> str:
+    return f"W{int(week)}-{_ticket_slug(company, code)}"
+
+
+def _ticket_anchor(item: dict, label: str | None = None) -> str:
+    """Same-tab link. A new tab would be a new Streamlit session and lose the ticket."""
+    ticket_id = str(item.get("id") or "")
+    if label is None:
+        title = str(item.get("text") or item.get("title") or "").strip()
+        label = f"{ticket_id} · {title}" if title else ticket_id
+    href = html.escape(f"?ticket={ticket_id}", quote=True)
+    return f'<a href="{href}" target="_self">{html.escape(label)}</a>'
+
+
+def _show_ticket_link(item: dict, label: str | None = None) -> None:
+    st.html(f"<p>{_ticket_anchor(item, label)}</p>")
+
+
 def _item_line(item: dict) -> str:
     text = str(item.get("text") or "").strip()
     if item.get("kind") == "insight":
         return f"- **Insight:** {text}"
+    if item.get("kind") == "ticket":
+        return f"- {_ticket_anchor(item)}"
     key = str(item.get("key") or "")
-    kind = "Ticket" if item.get("kind") == "ticket" else "Flag"
     prefix = f"{key}:"
     if text.startswith(prefix):
         text = text[len(prefix) :].strip()
-    return f"- **{key}** ({kind}): {text}"
+    return f"- **{key}** (Flag): {text}"
+
+
+def _selected_ticket() -> str:
+    raw = st.query_params.get("ticket", "")
+    if isinstance(raw, list):
+        raw = raw[0] if raw else ""
+    return str(raw or "").strip()
+
+
+def _find_ticket(week: int, company: str, code: str = "") -> dict | None:
+    ticket_id = _ticket_id(week, company, code)
+    for item in st.session_state.open_items:
+        if str(item.get("id") or "") == ticket_id:
+            return item
+    return None
+
+
+def _ensure_tickets(rows: list[dict]) -> None:
+    items = st.session_state.open_items
+    have = {str(item.get("id") or "") for item in items}
+    for row in rows:
+        ticket_id = str(row.get("id") or "")
+        if not ticket_id or ticket_id in have:
+            continue
+        items.append(row)
+        have.add(ticket_id)
+
+
+def _complaint_ticket_rows(view: dict) -> list[dict]:
+    facts = view.get("explore") or {}
+    held = facts.get("_held") or {}
+    requests = list(held.get("requests") or facts.get("requests") or [])
+    flagged = {str(row.get("name") or ""): row for row in (facts.get("flagged") or [])}
+    rows = []
+    for request in requests:
+        company = str(request.get("company") or "")
+        stats = flagged.get(company) or {}
+        share = float(stats.get("share") or 0.0)
+        invalid = int(stats.get("invalid") or 0)
+        total = int(stats.get("total") or 0)
+        ticket_id = _ticket_id(1, company)
+        title = "Request complaint detail to explain elevated invalid share"
+        rows.append(
+            {
+                "id": ticket_id,
+                "week": 1,
+                "key": ticket_id,
+                "company": company,
+                "title": title,
+                "text": str(request.get("summary") or f"{company}: {title}"),
+                "kind": "ticket",
+                "status": "Open",
+                "signature": ticket_id,
+                "message": str(request.get("message") or ""),
+                "evidence": f"{share * 100:.2f}% ({invalid} of {total})",
+            }
+        )
+    return rows
+
+
+def _issue_ticket_rows(view: dict) -> list[dict]:
+    facts = view.get("explore") or {}
+    held = facts.get("_held") or {}
+    issues = list(held.get("issues") or facts.get("issues") or [])
+    rows = []
+    for issue in issues:
+        company = str(issue.get("company") or "")
+        code = str(issue.get("code") or "")
+        ticket_id = _ticket_id(2, company, code)
+        title = str(issue.get("ticket") or f"{company} {code}: Statement + triage required")
+        count = int(issue.get("count") or 0)
+        rows.append(
+            {
+                "id": ticket_id,
+                "week": 2,
+                "key": ticket_id,
+                "company": company,
+                "title": title,
+                "text": title,
+                "kind": "ticket",
+                "status": "Open",
+                "signature": ticket_id,
+                "message": str(issue.get("testimonial") or ""),
+                "evidence": f"{count} reports coded {code}",
+            }
+        )
+    return rows
+
+
+def _case_view(rows: list[tuple[Path, dict, str]]) -> dict | None:
+    scenario_id = str(st.session_state.get("scenario_id") or "")
+    for path, scenario, _label in rows:
+        if str(scenario.get("id")) != scenario_id:
+            continue
+        try:
+            return _week_view(str(path), 1, _VIEW_SCHEMA)
+        except Exception as exc:
+            _LOG.error("ticket view failed: %s", type(exc).__name__)
+            return None
+    return None
+
+
+def _ticket_record(ticket_id: str, rows: list[tuple[Path, dict, str]]) -> dict | None:
+    for item in st.session_state.open_items:
+        if str(item.get("id") or "") == ticket_id:
+            return item
+    view = _case_view(rows)
+    if view is None:
+        return None
+    for row in _complaint_ticket_rows(view) + _issue_ticket_rows(view):
+        if row["id"] == ticket_id:
+            return row
+    return None
+
+
+def _render_ticket(ticket_id: str, rows: list[tuple[Path, dict, str]]) -> None:
+    if st.button("Back to the weeks", key="ticket-back"):
+        st.query_params.pop("ticket", None)
+        st.rerun()
+    item = _ticket_record(ticket_id, rows)
+    st.subheader(ticket_id)
+    if item is None:
+        st.markdown("That ticket is not open in this session.")
+        return
+    st.markdown(f"**Company.** {item.get('company') or ''}")
+    st.markdown(f"**Title.** {item.get('title') or ''}")
+    st.markdown(f"**Status.** {item.get('status') or 'Open'}")
+    st.markdown(f"**Opened.** Week {int(item.get('week') or 0)}")
+    st.markdown(f"**Evidence.** {item.get('evidence') or ''}")
+    message = str(item.get("message") or "").strip()
+    if message:
+        st.markdown(message)
+
+
+def _render_action_items(view: dict, week: int, step_id: str) -> None:
+    if week != 1 or step_id != "eda" or not _part_done(week, step_id):
+        return
+    _ensure_tickets(_complaint_ticket_rows(view))
+    items = [
+        item
+        for item in st.session_state.open_items
+        if item.get("kind") == "ticket" and int(item.get("week") or 0) == 1
+    ]
+    if not items:
+        return
+    st.subheader("Action Items")
+    for item in items:
+        _show_ticket_link(item)
 
 
 def _render_carried(week: int) -> None:
@@ -388,7 +565,10 @@ def _render_carried(week: int) -> None:
         return
     st.subheader("Still open from earlier weeks")
     for item in carried:
-        st.markdown(_say(_item_line(item)))
+        if item.get("kind") == "ticket":
+            _show_ticket_link(item)
+        else:
+            st.markdown(_say(_item_line(item)))
 
 
 def _render_insights(week: int) -> None:
@@ -402,6 +582,8 @@ def _render_insights(week: int) -> None:
         st.markdown("No confirmed insight yet. Tell the agent what you see. A confirmed insight will land here.")
         return
     for item in items:
+        if item.get("kind") == "ticket":
+            continue
         st.markdown(_say(_item_line(item)))
 
 
@@ -525,32 +707,10 @@ def _reveal(view: dict, beat_id: str, week: int) -> None:
 
 
 def _log_week_tickets(view: dict, week: int) -> None:
-    facts = view.get("explore") or {}
-    held = facts.get("_held") or {}
     if week == 1:
-        rows = held.get("requests") or facts.get("requests") or []
+        _ensure_tickets(_complaint_ticket_rows(view))
     elif week == 2:
-        rows = [
-            {"summary": issue["ticket"], "message": issue["testimonial"]}
-            for issue in (held.get("issues") or facts.get("issues") or [])
-        ]
-    else:
-        return
-    existing = {str(item.get("text") or "") for item in st.session_state.open_items}
-    for row in rows:
-        text = str(row.get("summary") or "")
-        if not text or text in existing:
-            continue
-        st.session_state.open_items.append(
-            {
-                "week": week,
-                "key": "Ticket",
-                "text": text,
-                "kind": "ticket",
-                "signature": text,
-                "message": str(row.get("message") or ""),
-            }
-        )
+        _ensure_tickets(_issue_ticket_rows(view))
 
 
 def _render_audit(view: dict, step_id: str, scenario: dict) -> None:
@@ -615,6 +775,9 @@ def _render_audit(view: dict, step_id: str, scenario: dict) -> None:
             ]
             if chart_rows:
                 st.plotly_chart(pareto_figure(chart_rows, count_title="Invalid reports"), use_container_width=True)
+                key = pareto_key(chart_rows)
+                if key:
+                    st.markdown(key)
             tied = bundle.get("tied") or []
             if tied:
                 causes = " or ".join(str(code) for code in tied) + f" (tied at {int(bundle.get('tie_count') or 0)})"
@@ -626,17 +789,33 @@ def _render_audit(view: dict, step_id: str, scenario: dict) -> None:
                     f"Projected share {float(bundle.get('projected') or 0) * 100:.2f}%."
                 )
             )
-        for request in facts.get("requests") or []:
-            st.markdown(_say(f"**{request['summary']}**"))
-            st.markdown(_say(request["message"]))
+        requests = list(facts.get("requests") or [])
+        if requests:
+            _ensure_tickets(_complaint_ticket_rows(view))
+            st.subheader("Draft requests to manufacturers (from the independent data reviewer, not sent)")
+            st.markdown(
+                "These are draft requests from us, the independent reviewer of the public field data, "
+                "to each manufacturer. They are not sent."
+            )
+            for request in requests:
+                item = _find_ticket(1, str(request.get("company") or ""))
+                summary = html.escape(str(request.get("summary") or ""))
+                link = _ticket_anchor(item, str(item.get("id") or "")) if item else ""
+                st.html(f"<p><strong>{summary}</strong> {link}</p>")
+                st.markdown(_say(str(request.get("message") or "")))
         return
     if step_id == "responses":
         st.markdown("**Company notes and cause diagrams**")
         st.markdown(
             "Note: each note is simulated and was not sent. The diagram marks the branch the note points at."
         )
+        if facts.get("issues"):
+            _ensure_tickets(_issue_ticket_rows(view))
         for issue in facts.get("issues") or []:
-            st.markdown(_say(f"**{issue['ticket']}**"))
+            item = _find_ticket(2, str(issue.get("company") or ""), str(issue.get("code") or ""))
+            title = html.escape(str(issue.get("ticket") or ""))
+            link = _ticket_anchor(item, str(item.get("id") or "")) if item else ""
+            st.html(f"<p><strong>{title}</strong> {link}</p>")
             st.markdown(_say(issue["testimonial"]))
             st.plotly_chart(fishbone_figure(issue["branch"]), use_container_width=True)
         return
@@ -719,6 +898,7 @@ def _render_guided(rows: list[tuple[Path, dict, str]], rules_only: bool) -> None
     _render_audit(view, step.id, scenario)
     _render_talk(view, step.id, week, rules_only)
     _render_insights(week)
+    _render_action_items(view, week, step.id)
     _nav(week, beat, False, view)
 
 
@@ -742,7 +922,11 @@ def main() -> None:
     _init_state([str(scenario.get("id")) for _path, scenario, _label in rows])
     rules_only = bool(settings.rules_only)
     try:
-        _render_guided(rows, rules_only)
+        selected = _selected_ticket()
+        if selected:
+            _render_ticket(selected, rows)
+        else:
+            _render_guided(rows, rules_only)
     finally:
         # Lazy imports during the page run have to be stamped too, or the next
         # rerun treats them as leftovers from the previous release and reloads.

@@ -6,6 +6,8 @@ from typing import Any
 
 import plotly.graph_objects as go
 
+from invalid_agent.ui.plain import code_phrase
+
 _NAVY = "#0B3A5B"
 _TEAL = "#1F7A8C"
 _RED = "#B23A48"
@@ -56,10 +58,27 @@ def p_chart_figure(
     return figure
 
 
+def pareto_key(rows: list[dict[str, Any]]) -> str:
+    """One line per code on the chart, using the shared code-to-phrase map."""
+    lines: list[str] = []
+    seen: list[str] = []
+    for row in rows:
+        code = str(row.get("code") or "").strip()
+        if not code or code in seen:
+            continue
+        seen.append(code)
+        lines.append(f"{code} = {code_phrase(code)}")
+    return "\n".join(f"- {line}" for line in lines)
+
+
 def pareto_figure(rows: list[dict[str, Any]], count_title: str = "Invalids") -> go.Figure:
-    labels = [str(row.get("plain") or row["code"]) for row in rows]
+    labels = [str(row.get("code") or "") for row in rows]
+    phrases = [code_phrase(code) for code in labels]
     counts = [row["count"] for row in rows]
-    cumulative = [row["cumulative_share"] * 100 for row in rows]
+    cumulative = [float(row["cumulative_share"]) * 100 for row in rows]
+    top = max((float(count) for count in counts), default=1.0)
+    if top <= 0:
+        top = 1.0
     figure = go.Figure()
     figure.add_trace(
         go.Bar(
@@ -67,7 +86,8 @@ def pareto_figure(rows: list[dict[str, Any]], count_title: str = "Invalids") -> 
             y=counts,
             name="Count",
             marker_color=_TEAL,
-            hovertemplate="%{x}<br>Count: %{y}<extra></extra>",
+            customdata=phrases,
+            hovertemplate="%{x} = %{customdata}<br>Count: %{y}<extra></extra>",
         )
     )
     figure.add_trace(
@@ -78,20 +98,38 @@ def pareto_figure(rows: list[dict[str, Any]], count_title: str = "Invalids") -> 
             yaxis="y2",
             mode="lines+markers",
             line={"color": _NAVY},
-            hovertemplate="%{x}<br>Running total: %{y:.1f}%<extra></extra>",
+            customdata=phrases,
+            hovertemplate="%{x} = %{customdata}<br>Running total: %{y:.1f}%<extra></extra>",
         )
     )
     figure.update_layout(
         title="Which invalid types show up most",
-        yaxis={"title": count_title},
-        yaxis2={"title": "Running total %", "overlaying": "y", "side": "right", "range": [0, 105]},
+        xaxis={"automargin": True, "tickangle": 0},
+        yaxis={
+            "title": count_title,
+            "range": [0, top * 1.08],
+            "autorange": False,
+            "rangemode": "tozero",
+            "automargin": True,
+        },
+        yaxis2={
+            "title": "Running total %",
+            "overlaying": "y",
+            "side": "right",
+            "anchor": "x",
+            "range": [0, 100],
+            "autorange": False,
+            "rangemode": "tozero",
+            "automargin": True,
+            "tickmode": "array",
+            "tickvals": [0, 20, 40, 60, 80, 100],
+            "ticktext": ["0%", "20%", "40%", "60%", "80%", "100%"],
+        },
         template="plotly_white",
-        height=460,
-        margin={"l": 70, "r": 50, "t": 50, "b": 140},
-        legend={"orientation": "h", "y": -0.35},
+        height=420,
+        margin={"l": 60, "r": 60, "t": 70, "b": 40},
+        legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "x": 0},
     )
-    figure.update_xaxes(automargin=True, tickangle=-35)
-    figure.update_yaxes(automargin=True)
     return figure
 
 

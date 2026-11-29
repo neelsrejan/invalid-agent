@@ -319,6 +319,16 @@ def code_plain(code: str) -> str:
     return f"type {key}"
 
 
+def code_phrase(code: str) -> str:
+    """Meaning of a code, taken from ``code_plain``, without the code repeated."""
+    key = str(code or "").strip()
+    plain = code_plain(key)
+    suffix = f" ({key})"
+    if key and plain.endswith(suffix):
+        return plain[: -len(suffix)]
+    return plain
+
+
 def cause_plain(cause: str) -> str:
     key = str(cause or "no_single_cause")
     return CAUSE_PLAIN.get(key, key.replace("_", " "))

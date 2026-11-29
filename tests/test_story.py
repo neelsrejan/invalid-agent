@@ -212,7 +212,44 @@ def test_chart_text_uses_plain_labels():
         assert unexplained_jargon(blob) == [], unexplained_jargon(blob)
         assert "UCL" not in blob
         assert "Cumulative" not in blob
-    assert "no usable result (INV-NOR)" in _figure_text(ranking)
+    from invalid_agent.artifacts.charts import pareto_key
+
+    codes = [str(value) for value in (ranking.data[0].x or [])]
+    key = pareto_key(view["pareto"])
+    assert codes
+    assert all("(" not in code for code in codes)
+    for code in codes:
+        assert f"{code} = " in key
+    assert "no usable result" in key
+    assert unexplained_jargon(key) == [], unexplained_jargon(key)
+    assert float(ranking.layout.yaxis.range[0]) == 0.0
+    assert float(ranking.layout.yaxis.range[1]) > 0.0
+    assert [float(value) for value in ranking.layout.yaxis2.range] == [0.0, 100.0]
+
+
+def test_pareto_ticks_are_codes_and_axes_start_at_zero():
+    from invalid_agent.artifacts.charts import pareto_figure, pareto_key
+    from invalid_agent.ui.plain import code_phrase
+
+    rows = [
+        {"code": "INV-MECH", "count": 10, "cumulative_share": 0.9},
+        {"code": "INV-NOR", "count": 2, "cumulative_share": 1.0},
+        {"code": "INV-CAL", "count": 1, "cumulative_share": 1.0},
+    ]
+    figure = pareto_figure(rows)
+    assert list(figure.data[0].x) == ["INV-MECH", "INV-NOR", "INV-CAL"]
+    assert all("(" not in str(code) for code in figure.data[0].x)
+    assert float(figure.layout.yaxis.range[0]) == 0.0
+    assert float(figure.layout.yaxis.range[1]) >= 10.0
+    assert [float(value) for value in figure.layout.yaxis2.range] == [0.0, 100.0]
+    assert [float(value) for value in figure.layout.yaxis2.tickvals] == [0.0, 20.0, 40.0, 60.0, 80.0, 100.0]
+    assert list(figure.layout.yaxis2.ticktext) == ["0%", "20%", "40%", "60%", "80%", "100%"]
+    key = pareto_key(rows)
+    for code in figure.data[0].x:
+        phrase = code_phrase(str(code))
+        assert code not in phrase
+        assert f"{code} = {phrase}" in key
+    assert "a mechanical problem (INV-MECH)" not in key
 
 
 def _figure_text(figure) -> str:
