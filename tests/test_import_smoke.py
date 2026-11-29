@@ -1,9 +1,9 @@
-"""The page import chain, including two sessions starting at once."""
+"""The page import chain, and the lock that keeps two startups from colliding."""
 
-import importlib.machinery
 import subprocess
 import sys
 import textwrap
+import threading
 import types
 from pathlib import Path
 
@@ -29,58 +29,83 @@ def test_page_import_chain_loads_rates():
     assert callable(wilson_interval)
 
 
-def test_an_import_still_in_progress_is_not_evicted():
-    """A module importlib is still executing must stay in sys.modules.
-
-    Dropping it makes _load_unlocked raise KeyError on sys.modules.pop.
-    """
+def _saved_package():
     import invalid_agent.fresh as fresh
 
-    saved_modules = {
+    modules = {
         name: sys.modules[name]
         for name in list(sys.modules)
         if name == "invalid_agent" or name.startswith("invalid_agent.")
     }
-    saved_stamps = dict(fresh._STAMPS)
-    saved_noted = fresh._NOTED
+    return fresh, modules, dict(fresh._STAMPS), fresh._NOTED
+
+
+def _restore_package(fresh, modules, stamps, noted) -> None:
+    fresh._NOTED = noted
+    fresh._STAMPS.clear()
+    fresh._STAMPS.update(stamps)
+    for loaded in list(sys.modules):
+        if loaded == "invalid_agent" or loaded.startswith("invalid_agent."):
+            del sys.modules[loaded]
+    sys.modules.update(modules)
+
+
+def test_checkout_blocks_eviction_until_the_import_block_ends():
+    """A second session cannot drop a module while checkout is still open.
+
+    This is the guard. The eight-thread test below is only a smoke check.
+    """
+    fresh, modules, stamps, noted = _saved_package()
     name = "invalid_agent.metrics.rates"
     try:
-        fresh._STAMPS.clear()
-        fresh._NOTED = False
-        spec = importlib.machinery.ModuleSpec(name, loader=None)
-        spec._initializing = True
         module = types.ModuleType(name)
         module.__file__ = str(ROOT / "src" / "invalid_agent" / "metrics" / "rates.py")
-        module.__spec__ = spec
-        sys.modules[name] = module
-        assert fresh.ensure_checkout(ROOT / "src") is False
-        assert sys.modules.get(name) is module
+        with fresh.checkout(ROOT / "src"):
+            fresh.ensure_checkout(ROOT / "src")
+            fresh.note_imports()
+            sys.modules[name] = module
+            fresh._STAMPS.pop(name, None)
+            probed: dict[str, bool] = {}
+
+            def probe() -> None:
+                probed["acquired"] = fresh._LOCK.acquire(blocking=False)
+                if probed["acquired"]:
+                    fresh._LOCK.release()
+
+            rival = threading.Thread(target=probe)
+            rival.start()
+            rival.join()
+            assert probed["acquired"] is False
+            assert sys.modules.get(name) is module
+        assert fresh.ensure_checkout(ROOT / "src") is True
+        assert name not in sys.modules
     finally:
-        fresh._NOTED = saved_noted
-        fresh._STAMPS.clear()
-        fresh._STAMPS.update(saved_stamps)
-        for loaded in list(sys.modules):
-            if loaded == "invalid_agent" or loaded.startswith("invalid_agent."):
-                del sys.modules[loaded]
-        sys.modules.update(saved_modules)
+        _restore_package(fresh, modules, stamps, noted)
 
 
 def test_overlapping_page_imports_do_not_raise_keyerror():
+    """Non-deterministic smoke. Eight threads start the page imports together.
+
+    A pass does not prove the race is gone. test_checkout_blocks_eviction_until_the_import_block_ends does.
+    """
     script = textwrap.dedent(
         f"""
         import sys, threading
         from pathlib import Path
         sys.path.insert(0, {str(ROOT / "src")!r})
         errors = []
+        src = Path({str(ROOT / "src")!r})
 
         def run():
             try:
-                from invalid_agent.fresh import ensure_checkout
-                ensure_checkout(Path({str(ROOT / "src")!r}))
-                from invalid_agent.sim.generate import load_scenario
-                from invalid_agent.metrics.rates import overall_rate
-                assert callable(load_scenario)
-                assert callable(overall_rate)
+                from invalid_agent.fresh import checkout, ensure_checkout, note_imports
+                with checkout(src):
+                    ensure_checkout(src)
+                    from invalid_agent.sim.generate import load_scenario
+                    from invalid_agent.metrics.rates import overall_rate
+                    assert callable(load_scenario)
+                    assert callable(overall_rate)
+                    note_imports()
             except Exception as exc:
                 errors.append(type(exc).__name__ + ": " + str(exc))
 
