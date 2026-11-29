@@ -184,7 +184,7 @@ def render(rows: list[dict[str, Any]]) -> str:
         "",
         "The count is the first story week whose top-1 matches the label. Not reached means no week matched.",
         "",
-        "| Policy | Week 1 | Week 2 | Week 3 | Week 4 | Not reached | Stayed through week 4 | Median of reached |",
+        "| Policy | Week 1 | Week 2 | Week 3 | Week 4 | Not reached | Correct at week 4 | Median of reached |",
         "|---|---:|---:|---:|---:|---:|---:|---|",
         "| Evidence | "
         + " | ".join(str(count) for count in evidence_by_week)
@@ -234,7 +234,7 @@ def render(rows: list[dict[str, Any]]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Offline paired ranking comparison on the seeded cases.")
+    parser = argparse.ArgumentParser(description="Protocol-first offline paired comparison of two ranking policies.")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--write", action="store_true", help="Write the report.")
     group.add_argument("--check", action="store_true", help="Fail if the committed report differs.")

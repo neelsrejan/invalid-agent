@@ -34,9 +34,9 @@ The test is McNemar's exact test. Count the discordant files. `b` is evidence hi
 
 ## Secondary metric
 
-Time to a correct call, in story weeks. For each policy and file, it is the first week in 1, 2, 3, 4 whose top-1 matches the label. A file that never matches is not reached. The report gives the count at each week, the count that stayed correct through week 4, and the count not reached. Among files that reached a correct call, the median is the middle week when the count is odd, and the two central weeks when the count is even and those weeks differ. No significance test is applied to this metric.
+Time to a correct call, in story weeks. For each policy and file, it is the first week in 1, 2, 3, 4 whose top-1 matches the label. A file that never matches is not reached. The report gives the count at each week, the count correct at week 4, and the count not reached. Among files that reached a correct call, the median is the middle week when the count is odd, and the two central weeks when the count is even and those weeks differ. No significance test is applied to this metric.
 
-A first-match week can be earlier than the week-4 call. The stayed-correct column is the week-4 hit count.
+A first-match week can be earlier than the week-4 call. The Correct at week 4 column is the week-4 hit count.
 
 ## Holdout
 
