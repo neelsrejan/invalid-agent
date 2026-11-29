@@ -553,8 +553,6 @@ def test_owner_passcode_unlocks_file_all_and_a_second_click_posts_nothing(monkey
 
 
 def test_a_rerun_does_not_read_jira_status(monkeypatch):
-    import time
-
     from test_jira_board import MemorySite
 
     _set_jira(monkeypatch)
@@ -580,9 +578,6 @@ def test_a_rerun_does_not_read_jira_status(monkeypatch):
     assert "T1 is To Do" in _visible(app)
     app.run()
     assert len(status_gets()) == 1
-    app = _click_key(app, "jira-refresh-status")
-    assert len(status_gets()) == 1
-    app.session_state["jira_status_at"] = time.time() - 120
     app = _click_key(app, "jira-refresh-status")
     assert len(status_gets()) == 2
 

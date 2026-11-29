@@ -438,6 +438,8 @@ def architecture_body() -> str:
   <a class="link-card" href="{REPO}/tree/{PIN_TAG}"><div class="label">Repository</div><strong>GitHub</strong><p>The clips cite <code>{PIN_TAG}</code> ({PIN_SHORT}).</p></a>
   <a class="link-card" href="https://neelsrejan.atlassian.net/jira/projects"><div class="label">Jira Cloud</div><strong>Project INV</strong><p>Import docs/jira/backlog.json. The build board is not the investigation sync.</p></a>
   <a class="link-card" href="https://invalid-agent-lwycv4pt4vd4emwhuiqde3.streamlit.app/"><div class="label">Dashboard</div><strong>Streamlit</strong><p>The hosted dashboard narrates with Groq's free tier. Community Cloud does not run Ollama.</p></a>
+  <a class="link-card" href="{REPO}/blob/main/docs/discovery/OST.md"><div class="label">Discovery</div><strong>Planned, not conducted</strong><p>Opportunity tree, interview protocol, and usability plan. Five interviews are planned. None have been run.</p></a>
+  <a class="link-card" href="{REPO}/blob/main/docs/adr/0004-langgraph-case-graph.md"><div class="label">Decisions</div><strong>ADRs</strong><p>LangGraph, numeric guards, the Streamlit and Groq host, DuckDB, Jira, and the ranking comparison.</p></a>
 </div>
 """
 

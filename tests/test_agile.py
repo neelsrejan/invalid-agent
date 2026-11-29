@@ -341,6 +341,30 @@ def test_stale_points_labels_are_removed(monkeypatch):
     assert later == puts + 1
 
 
+def test_sync_does_not_move_a_done_ticket_backward(monkeypatch):
+    clear_board_caches()
+    site = AgileSite()
+    board, _site = _board(monkeypatch, site)
+    task = {
+        "id": "T4",
+        "name": "Review the branches",
+        "owner": "PM",
+        "start": "2025-01-01",
+        "end": "2025-01-04",
+        "depends_on": [],
+        "sim_week": 1,
+        "status": "In Progress",
+    }
+    sync_plan(board, case_id="case", tasks=[task], week=1, review="r", retro="r", creates_used=0)
+    issue = next(item for item in site.issues if item["summary"].startswith("T4 "))
+    assert issue["status"] == "In Progress"
+    issue["status"] = "Done"
+    posts = len(site.posts_ending("/transitions"))
+    sync_plan(board, case_id="case", tasks=[task], week=1, review="r", retro="r", creates_used=0)
+    assert issue["status"] == "Done"
+    assert len(site.posts_ending("/transitions")) == posts
+
+
 def test_importing_the_jira_client_does_not_load_matplotlib():
     import subprocess
     import sys

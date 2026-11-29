@@ -237,7 +237,7 @@ The week-4 close-out and one exec-deck slide price a quality-cost case on the pr
 
 ## Layout
 
-Session notes: `docs/sessions/session-N/LOGIC_TRACE.md` and `QUIZ.md`. Résumé lines copied from the eval report: `RESUME_BULLETS.md`. Product framing: `PRD.md`. Disclaimer: `SIMULATION_DISCLAIMER.md`. Guided page notes: `docs/UI_AUDIT.md`. Call chain: `docs/ui/LOGIC_TRACE.md`.
+Session notes: `docs/sessions/session-N/LOGIC_TRACE.md` and `QUIZ.md`. Résumé lines copied from the eval report: `RESUME_BULLETS.md`. Product framing: `PRD.md`. The close-out of that PRD is `docs/prd/ROADMAP.md`, `docs/prd/PERMISSIONS.md`, and `docs/prd/ITERATION_LOG.md`. Discovery notes, all planned and none conducted: `docs/discovery/`. Decision records: `docs/adr/`. Disclaimer: `SIMULATION_DISCLAIMER.md`. Guided page notes: `docs/UI_AUDIT.md`. Call chain: `docs/ui/LOGIC_TRACE.md`.
 
 ## Academy
 
