@@ -26,7 +26,14 @@ with checkout(_SRC):
     import pandas as pd
     import streamlit as st
 
-    from invalid_agent.artifacts.charts import company_share_figure, fishbone_figure, pareto_figure, pareto_key
+    from invalid_agent.artifacts.charts import (
+        before_after_figure,
+        company_share_figure,
+        fishbone_figure,
+        p_chart_figure,
+        pareto_figure,
+        pareto_key,
+    )
     from invalid_agent.config import find_repo_root, load_settings
     from invalid_agent.llm import ToolCaller
     from invalid_agent.data.frame import load_frame
@@ -1135,6 +1142,61 @@ def _log_week_tickets(view: dict, week: int) -> None:
         _ensure_tickets(_issue_ticket_rows(view))
 
 
+def _render_closeout_charts(view: dict, scenario: dict, week: int) -> None:
+    """Practice close-out draws the weekly rate chart and the plan bars.
+
+    A file that counts problem reports (the public MAUDE case) does not get
+    an invalid-rate chart. The deck PNG is unchanged.
+    """
+    chart = view.get("chart") or {}
+    points = chart.get("points") or []
+    if view.get("estimable") and points:
+        st.caption(
+            "Weekly rate chart on this practice file. The file counts test runs. "
+            "The high and low lines are the usual range. A red X is a week far above the usual rate. "
+            "These numbers are synthetic. They are not a clinical result."
+        )
+        st.plotly_chart(
+            p_chart_figure(chart),
+            use_container_width=True,
+            key=_widget_key(week, "closeout", "rate"),
+        )
+        after = view.get("after_chart") or {}
+        if after.get("points"):
+            st.caption("The second line is a what-if on this same file. It is not a new test.")
+            st.plotly_chart(
+                before_after_figure(chart, after),
+                use_container_width=True,
+                key=_widget_key(week, "closeout", "whatif"),
+            )
+    elif not view.get("estimable"):
+        st.caption(
+            "This file counts problem reports, not test runs. "
+            "The page does not draw a weekly invalid-rate chart here."
+        )
+    with checkout(_SRC):
+        from invalid_agent.artifacts.gantt import gantt_figure
+        from invalid_agent.nodes.planner import build_plan
+
+    plan = build_plan(
+        scenario,
+        {
+            "cause": str(view.get("cause") or "no_single_cause"),
+            "level": str(view.get("level") or ""),
+        },
+        int(view.get("story_week") or week),
+    )
+    st.caption(
+        "Each bar is one task on the investigation plan, across days. "
+        "The plan is computed for this file. It is not a clinical timeline."
+    )
+    st.plotly_chart(
+        gantt_figure(plan),
+        use_container_width=True,
+        key=_widget_key(week, "closeout", "plan"),
+    )
+
+
 def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
     with checkout(_SRC):
         from invalid_agent.ui.audit import hints_for
@@ -1267,6 +1329,7 @@ def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
         "Note: each close-out is simulated and was not sent. "
         "The projected share is what remains after the cause set is removed."
     )
+    _render_closeout_charts(view, scenario, week)
     for row in facts.get("closeouts") or []:
         st.markdown(_say(row["statement"]))
     _jira_sync_button(view, step_id)

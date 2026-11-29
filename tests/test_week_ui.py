@@ -280,6 +280,81 @@ def test_every_case_week_and_step_renders(monkeypatch):
             assert f"Week {week} of 4" in visible
 
 
+def _plotly_specs(app) -> list[tuple[str, str]]:
+    charts = list(app.main.get("plotly_chart"))
+    return [(str(chart.key or ""), str(getattr(chart, "spec", "") or "")) for chart in charts]
+
+
+def test_practice_closeout_draws_the_rate_chart_and_the_plan(monkeypatch):
+    app = _run_app(monkeypatch)
+    app.session_state["scenario_id"] = "bad_lot"
+    app.session_state["locked_case"] = "bad_lot"
+    app.session_state["unlocked_week"] = 4
+    app.session_state["story_week"] = 4
+    app.session_state["finished"] = False
+    app.run()
+    assert not app.exception, app.exception
+    visible = _visible(app)
+    assert "Weekly rate chart on this practice file" in visible
+    assert "not a clinical result" in visible
+    assert "what-if on this same file" in visible
+    assert "Each bar is one task on the investigation plan" in visible
+    assert "not a clinical timeline" in visible
+    assert "does not draw a weekly invalid-rate chart" not in visible
+    specs = _plotly_specs(app)
+    keys = {key for key, _spec in specs}
+    assert "4-closeout-rate" in keys
+    assert "4-closeout-whatif" in keys
+    assert "4-closeout-plan" in keys
+    blob = "\n".join(spec for _key, spec in specs)
+    assert "Weekly invalid rate" in blob
+    assert "Invalid rate (%)" in blob
+    assert "What-if on this same file, not a new test" in blob
+    assert "Investigation plan" in blob
+    assert "Confirm rate, interval, and strata" in blob
+    assert "not for clinical use" in blob.casefold()
+
+
+def test_public_closeout_does_not_draw_an_invalid_rate_chart(monkeypatch):
+    import streamlit as st
+
+    import invalid_agent.data.frame as frame_mod
+
+    _scenario, frame = _jje_frame()
+    real_load = frame_mod.load_frame
+
+    def route(spec):
+        if str(spec.get("data_backend") or "") == "openfda":
+            return frame
+        return real_load(spec)
+
+    monkeypatch.setattr(frame_mod, "load_frame", route)
+    st.cache_data.clear()
+    app = _run_app(monkeypatch)
+    app.session_state["scenario_id"] = "openfda_jje"
+    app.session_state["locked_case"] = "openfda_jje"
+    app.session_state["unlocked_week"] = 4
+    app.session_state["story_week"] = 4
+    app.session_state["finished"] = False
+    st.cache_data.clear()
+    app.run()
+    assert not app.exception, app.exception
+    visible = _visible(app)
+    assert "does not draw a weekly invalid-rate chart" in visible
+    assert "Weekly rate chart on this practice file" not in visible
+    assert "Each bar is one task on the investigation plan" in visible
+    specs = _plotly_specs(app)
+    keys = {key for key, _spec in specs}
+    assert "4-closeout-rate" not in keys
+    assert "4-closeout-whatif" not in keys
+    assert "4-closeout-plan" in keys
+    blob = "\n".join(spec for _key, spec in specs)
+    assert "Invalid rate" not in blob
+    assert "Weekly invalid rate" not in blob
+    assert "Investigation plan" in blob
+    assert "not for clinical use" in blob.casefold()
+
+
 def test_cold_ticket_without_case_stays_on_the_default_scenario(monkeypatch):
     app = _fresh_app(monkeypatch, {"ticket": "W1-roche"})
     assert app.session_state["scenario_id"] == "bad_lot"

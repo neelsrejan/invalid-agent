@@ -42,6 +42,25 @@ def test_week_two_adds_the_lab_director_task_and_moves_risk():
     assert "R4" not in week0
 
 
+def test_gantt_figure_labels_each_plan_task():
+    from invalid_agent.artifacts.gantt import gantt_figure
+
+    scenario = load_scenario(ROOT / "scenarios" / "bad_lot.yaml")
+    plan = build_plan(scenario, _top(), week=4)
+    figure = gantt_figure(plan)
+    labels: list[str] = []
+    for trace in figure.data:
+        y = trace.y
+        if y is None:
+            continue
+        labels.extend(str(value) for value in y)
+    assert any("Confirm rate, interval, and strata" in label for label in labels)
+    assert "T11" in " ".join(labels)
+    title = str(figure.layout.title.text)
+    assert "simulation" in title
+    assert "not for clinical use" in title.casefold()
+
+
 def test_gantt_files_and_register(tmp_path, monkeypatch):
     monkeypatch.setenv("LLM_BACKEND", "deterministic")
     monkeypatch.delenv("JIRA_API_TOKEN", raising=False)
