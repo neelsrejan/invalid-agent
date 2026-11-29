@@ -1181,17 +1181,27 @@ def _render_closeout_charts(view: dict, scenario: dict, week: int) -> None:
             "The page does not draw a weekly invalid-rate chart here."
         )
     with checkout(_SRC):
+        from invalid_agent.artifacts.controls import (
+            critical_path,
+            downloads,
+            schedule,
+            swimlane_markdown,
+            swimlane_mermaid,
+        )
         from invalid_agent.artifacts.gantt import gantt_figure
-        from invalid_agent.nodes.planner import build_plan
+        from invalid_agent.nodes.planner import build_plan, build_risks
 
-    plan = build_plan(
-        scenario,
-        {
-            "cause": str(view.get("cause") or "no_single_cause"),
-            "level": str(view.get("level") or ""),
-        },
-        int(view.get("story_week") or week),
-    )
+    story_week = int(view.get("story_week") or week)
+    top = {
+        "cause": str(view.get("cause") or "no_single_cause"),
+        "level": str(view.get("level") or ""),
+    }
+    history = [
+        (cursor, build_plan(scenario, top, cursor), build_risks(top, cursor))
+        for cursor in range(0, story_week + 1)
+    ]
+    _cursor, plan, risks = history[-1]
+    chain = ", ".join(critical_path(schedule(plan)))
     st.caption(
         "Each bar is one task on the investigation plan, across days. "
         "The plan is computed for this file. It is not a clinical timeline."
@@ -1201,6 +1211,21 @@ def _render_closeout_charts(view: dict, scenario: dict, week: int) -> None:
         use_container_width=True,
         key=_widget_key(week, "closeout", "plan"),
     )
+    st.caption(
+        f"The longest chain is {chain}. A task is on it when it has no spare days. "
+        "Owners by week sit next to those bars. R does the task. A is accountable. C was asked. I is told."
+    )
+    st.markdown(swimlane_markdown(plan, story_week))
+    with st.expander("Mermaid source"):
+        st.code(swimlane_mermaid(plan, story_week), language="text")
+    for label, filename, mime, payload in downloads(plan, risks, story_week, history):
+        st.download_button(
+            label,
+            data=payload,
+            file_name=filename,
+            mime=mime,
+            key=_widget_key(week, "closeout", filename),
+        )
 
 
 def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
@@ -1399,6 +1424,22 @@ def _scroll_to_week(week: int) -> None:
     )
 
 
+def _render_week_gate(view: dict, scenario: dict, week: int) -> None:
+    with checkout(_SRC):
+        from invalid_agent.artifacts.controls import burn_sentence, go_no_go, schedule
+        from invalid_agent.nodes.planner import build_plan, build_risks
+
+    story_week = int(view.get("story_week") or week)
+    top = {
+        "cause": str(view.get("cause") or "no_single_cause"),
+        "level": str(view.get("level") or ""),
+    }
+    plan = build_plan(scenario, top, story_week)
+    risks = build_risks(top, story_week)
+    st.caption(go_no_go(plan, risks, story_week))
+    st.caption(burn_sentence(plan, schedule(plan), story_week))
+
+
 def _render_guided(rows: list[tuple[Path, dict, str]], rules_only: bool) -> None:
     _fresh_gloss()
     by_id = {str(scenario.get("id")): (path, scenario) for path, scenario, _label in rows}
@@ -1433,6 +1474,7 @@ def _render_guided(rows: list[tuple[Path, dict, str]], rules_only: bool) -> None
     step = GUIDE_STEPS[week - 1]
     st.subheader(f"{progress_label(week, 0)} — {step.title}")
     st.markdown(plain_case_label(str(scenario.get("title") or "")))
+    _render_week_gate(view, scenario, week)
     _render_carried(week)
     _render_audit(view, step.id, scenario, week)
     _render_talk(view, step.id, week, rules_only)

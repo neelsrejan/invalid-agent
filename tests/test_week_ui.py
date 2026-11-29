@@ -278,6 +278,20 @@ def test_every_case_week_and_step_renders(monkeypatch):
             visible = _visible(app)
             assert "cannot load" not in visible
             assert f"Week {week} of 4" in visible
+            if week == 1:
+                assert "Proceed. Earlier tasks are done, and no risk is trending up." in visible
+                assert "Synthetic rates" in visible
+                assert "T12" not in visible
+                assert "Download the charter" not in visible
+            elif week < 4:
+                assert "Hold. R4 is trending up." in visible
+                assert "T12" not in visible
+                assert "Download the charter" not in visible
+            else:
+                assert "Hold. R4 is trending up." in visible
+                assert "Synthetic rates" in visible
+                assert "The longest chain is" in visible
+                assert "Download the charter" in visible
 
 
 def _plotly_specs(app) -> list[tuple[str, str]]:
@@ -307,6 +321,21 @@ def test_practice_closeout_draws_the_rate_chart_and_the_plan(monkeypatch):
     assert "what-if on this same file" in visible
     assert "Each bar is one task on the investigation plan" in visible
     assert "not a clinical timeline" in visible
+    assert "The longest chain is T1, T4, T5, T6, T8, T10." in visible
+    assert "Owners by week" in visible
+    assert "Hold. R4 is trending up." in visible
+    assert "Synthetic rates" in visible
+    assert "Planned value $" in visible
+    assert "Earned value $" in visible
+    sources = [item for item in app.expander if item.label == "Mermaid source"]
+    assert sources
+    assert "flowchart TB" in "\n".join(block.value for block in sources[0].code)
+    assert "flowchart TB" not in visible
+    assert "Download the charter" in visible
+    assert "Download the task list" in visible
+    assert "Download the risk log" in visible
+    assert "Download the change log" in visible
+    assert "Download the project file" in visible
     assert "does not draw a weekly invalid-rate chart" not in visible
     specs = _plotly_specs(app)
     keys = {key for key, _spec in specs}
