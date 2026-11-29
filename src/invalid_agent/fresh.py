@@ -2,8 +2,8 @@
 
 Streamlit re-executes the page and keeps imported modules. A deploy can
 replace a file on disk while the process still holds the previous module.
-The page calls ``ensure_checkout`` before it imports the package, then
-``note_imports`` after those imports succeed.
+The page holds ``checkout`` across ``ensure_checkout``, the imports, and
+``note_imports`` so a second session cannot pop a module the first is loading.
 """
 
 from __future__ import annotations
@@ -12,9 +12,11 @@ import ast
 import struct
 import sys
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
-_LOCK = threading.Lock()
+_LOCK = threading.RLock()
 _STAMPS: dict[str, float] = {}
 _NOTED = False  # True once note_imports has run in this process
 # This module holds the stamps. Evicting it would forget them on the next rerun.
@@ -117,21 +119,17 @@ def _stale(name: str, module: object, src: Path) -> bool:
         return True
 
 
-def _import_in_progress() -> bool:
-    """True when importlib is still executing one of our modules.
+@contextmanager
+def checkout(src: Path) -> Iterator[None]:
+    """Hold the process lock across eviction, the imports, and ``note_imports``.
 
-    ``_load_unlocked`` does ``sys.modules.pop(name)`` after ``exec_module``.
-    Removing that name first raises KeyError. Another Streamlit session calls
-    ``ensure_checkout`` while this one is still importing, so an unfinished
-    import has to keep its module until the next call.
+    ``src`` is the tree the caller passes to ``ensure_checkout``. ``sys.modules``
+    is one shared dict, so one lock covers every session. A second session
+    blocks in ``ensure_checkout`` until this block finishes. Every package
+    import outside the top block must also run inside ``checkout``.
     """
-    for name, module in list(sys.modules.items()):
-        if not _ours(name) or name == _SELF:
-            continue
-        spec = getattr(module, "__spec__", None)
-        if getattr(spec, "_initializing", False):
-            return True
-    return False
+    with _LOCK:
+        yield
 
 
 def ensure_checkout(src: Path) -> bool:
@@ -143,19 +141,16 @@ def ensure_checkout(src: Path) -> bool:
     was loaded from older bytecode, or has no readable bytecode yet and
     ``note_imports`` has not run. One stale module drops
     the rest of the package so the next import is one consistent tree.
-    An import that is still running is left in place; the next call evicts
-    once that import has finished. Returns True when anything was evicted.
+    Returns True when anything was evicted.
     """
     with _LOCK:
-        if _import_in_progress():
-            return False
-        checkout = src.resolve()
+        root = src.resolve()
         stale = [
             name
             for name, module in list(sys.modules.items())
-            if _ours(name) and name != _SELF and _stale(name, module, checkout)
+            if _ours(name) and name != _SELF and _stale(name, module, root)
         ]
-        if not stale or _import_in_progress():
+        if not stale:
             return False
         for name in list(sys.modules):
             if _ours(name) and name != _SELF:
