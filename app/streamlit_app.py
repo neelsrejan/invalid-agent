@@ -1153,7 +1153,11 @@ def _render_closeout_charts(view: dict, scenario: dict, week: int) -> None:
     if view.get("estimable") and points:
         st.caption(
             "Weekly rate chart on this practice file. The file counts test runs. "
-            "The high and low lines are the usual range. A red X is a week far above the usual rate. "
+            "The center line is all invalids divided by all runs. "
+            "For a week with count n, the spread is the square root of center times (1 minus center) divided by n. "
+            "The high line is the center plus 3 times that spread. "
+            "The low line is the larger of 0 and the center minus 3 times that spread. "
+            "A red X is a rule-1 point, one week outside those lines. "
             "These numbers are synthetic. They are not a clinical result."
         )
         st.plotly_chart(

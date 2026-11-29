@@ -18,6 +18,7 @@ from invalid_agent.artifacts.risk_register import render_risk_register
 from invalid_agent.case.state import CaseState
 from invalid_agent.config import load_settings
 from invalid_agent.integrations.jira import make_client
+from invalid_agent.ui.plain import cause_plain
 
 _OWNER = {
     "bad_reagent_lot": "QA",
@@ -72,7 +73,7 @@ def build_plan(scenario: dict[str, Any], top: dict[str, Any], week: int) -> dict
         _task("T2", "Send the holding response to the customer", "Customer Support", start + timedelta(days=3), 3, ["T1"], 0),
         _task("T3", f"Containment decision for {level}", owner, start + timedelta(days=3), 4, ["T1"], 0),
         _task("T4", "Fishbone review across QA, R&D, and Manufacturing", "PM", start + timedelta(days=7), 3, ["T1"], 1),
-        _task("T5", f"Trace {cause} for {level}", owner, start + timedelta(days=10), 5, ["T4"], 1),
+        _task("T5", f"Trace {cause_plain(cause)} for {level}", owner, start + timedelta(days=10), 5, ["T4"], 1),
         _task("T6", "5 Whys on the top branch", "QA", start + timedelta(days=15), 3, ["T5"], 2),
         _task("T7", "Check the next-best group again", "R&D", start + timedelta(days=14), 4, ["T4"], 2),
         _task("T8", "Execute containment", owner, start + timedelta(days=18), 6, ["T3", "T6"], 3),
