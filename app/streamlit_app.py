@@ -1667,4 +1667,5 @@ def main() -> None:
         note_imports()
 
 
-main()
+if __name__ == "__main__":
+    main()

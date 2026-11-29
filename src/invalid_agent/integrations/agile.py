@@ -95,21 +95,8 @@ def sync_plan(
     return results
 
 
-_STATUS_RANK = {"to do": 0, "in progress": 1, "done": 2}
-
-
 def _transition(board: Any, key: str, status_name: str) -> dict[str, Any]:
     try:
-        current = board.issue_status(key)
-        have = str(current.get("status") or "").casefold()
-        want = status_name.casefold()
-        if (
-            current.get("ok")
-            and have in _STATUS_RANK
-            and want in _STATUS_RANK
-            and _STATUS_RANK[have] > _STATUS_RANK[want]
-        ):
-            return {"ok": True, "action": "skipped", "key": key, "creates": 0}
         moved = board.transition(key, status_name)
     except Exception as exc:
         return {"ok": False, "action": "error", "key": key, "creates": 0, "error": type(exc).__name__}

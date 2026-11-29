@@ -582,6 +582,34 @@ def test_a_rerun_does_not_read_jira_status(monkeypatch):
     assert len(status_gets()) == 2
 
 
+def test_two_force_false_reads_within_60s_get_once(monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    from test_jira_board import MemorySite
+
+    _set_jira(monkeypatch)
+    site = MemorySite()
+    site.issues.append(
+        {"key": "INV-9", "summary": "T1", "labels": [], "status": "To Do", "type": "Task", "fields": {}}
+    )
+    _patch_jira_transport(monkeypatch, site)
+
+    def script() -> None:
+        import streamlit as st
+
+        from app.streamlit_app import _refresh_plan_status
+
+        st.session_state["jira_write_unlocked"] = True
+        st.session_state["jira_plan_keys"] = {"T1": "INV-9"}
+        _refresh_plan_status(force=False)
+        _refresh_plan_status(force=False)
+
+    app = AppTest.from_function(script)
+    app.run()
+    assert not app.exception, app.exception
+    gets = [call for call in site.calls if call[0] == "GET" and "fields=status" in str(call[1])]
+    assert len(gets) == 1
+
+
 def test_plan_status_does_not_follow_the_next_case(monkeypatch):
     from invalid_agent.nodes.planner import build_plan
 
