@@ -25,10 +25,12 @@ dependencies = [
   "streamlit>=1.32",
   "python-pptx>=1.0",
   "psycopg[binary]>=3.1",
+  "duckdb>=1.1",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+warehouse = ["dbt-duckdb>=1.11,<1.12"]
 
 [project.scripts]
 invalid-agent = "invalid_agent.graph:main"

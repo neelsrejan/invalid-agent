@@ -364,6 +364,50 @@ def test_public_closeout_does_not_draw_an_invalid_rate_chart(monkeypatch):
     assert "not for clinical use" in blob.casefold()
 
 
+def test_the_page_shows_the_saved_week_when_the_mart_is_present(monkeypatch, tmp_path):
+    import duckdb
+    import streamlit as st
+
+    db = tmp_path / "warehouse.duckdb"
+    connection = duckdb.connect(str(db))
+    connection.execute(
+        """
+        create table mart_invalid_rate_by_week (
+            scenario_id varchar,
+            week_start date,
+            runs bigint,
+            invalids bigint,
+            invalid_rate double
+        )
+        """
+    )
+    connection.execute(
+        """
+        insert into mart_invalid_rate_by_week values
+            ('bad_lot', date '2025-04-14', 80, 8, 0.1)
+        """
+    )
+    connection.close()
+    monkeypatch.setenv("INVALID_MART_PATH", str(db))
+    st.cache_data.clear()
+    app = _run_app(monkeypatch)
+    visible = _visible(app)
+    assert "Saved rate table, week starting 2025-04-14" in visible
+    assert "8 of 80" in visible
+    assert "10.00%" in visible
+
+
+def test_the_page_omits_the_saved_week_when_the_mart_is_missing(monkeypatch, tmp_path):
+    import streamlit as st
+
+    monkeypatch.setenv("INVALID_MART_PATH", str(tmp_path / "missing.duckdb"))
+    st.cache_data.clear()
+    app = _run_app(monkeypatch)
+    visible = _visible(app)
+    assert "Saved rate table" not in visible
+    assert "Week 1 of 4" in visible
+
+
 def test_cold_ticket_without_case_stays_on_the_default_scenario(monkeypatch):
     app = _fresh_app(monkeypatch, {"ticket": "W1-roche"})
     assert app.session_state["scenario_id"] == "bad_lot"

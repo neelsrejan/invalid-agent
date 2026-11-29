@@ -1,0 +1,62 @@
+version: 2
+
+models:
+  - name: mart_invalid_rate_by_week
+    description: Invalid rate by week starting Monday. invalid_rate is invalids divided by runs.
+    columns:
+      - name: grain_key
+        tests: [not_null, unique]
+      - name: week_start
+        tests: [not_null]
+      - name: runs
+        tests: [not_null]
+      - name: invalids
+        tests: [not_null]
+      - name: invalid_rate
+        tests: [not_null]
+  - name: mart_invalid_rate_by_lot
+    description: Invalid rate by reagent lot.
+    columns:
+      - name: grain_key
+        tests: [not_null, unique]
+      - name: reagent_lot
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_runs')
+                field: reagent_lot
+      - name: runs
+        tests: [not_null]
+      - name: invalids
+        tests: [not_null]
+      - name: invalid_rate
+        tests: [not_null]
+  - name: mart_invalid_rate_by_code
+    description: Invalid rate by invalid code. Rows with no code are NONE.
+    columns:
+      - name: grain_key
+        tests: [not_null, unique]
+      - name: invalid_code
+        tests: [not_null]
+      - name: runs
+        tests: [not_null]
+      - name: invalids
+        tests: [not_null]
+      - name: invalid_rate
+        tests: [not_null]
+  - name: mart_invalid_rate_by_manufacturer
+    description: >
+      Invalid rate by device manufacturer. Practice rows have no device
+      manufacturer, so this mart groups the customer.
+    columns:
+      - name: grain_key
+        tests: [not_null, unique]
+      - name: manufacturer
+        tests: [not_null]
+      - name: runs
+        tests: [not_null]
+      - name: invalids
+        tests: [not_null]
+      - name: invalid_rate
+        tests: [not_null]

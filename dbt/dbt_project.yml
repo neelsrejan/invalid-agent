@@ -1,0 +1,30 @@
+name: invalid_agent
+version: "1.0.0"
+config-version: 2
+profile: invalid_agent
+model-paths: ["models"]
+seed-paths: ["seeds"]
+test-paths: ["tests"]
+target-path: "target"
+clean-targets: ["target", "dbt_packages", "logs"]
+
+models:
+  invalid_agent:
+    staging:
+      +materialized: view
+    marts:
+      +materialized: table
+
+seeds:
+  invalid_agent:
+    runs:
+      +column_types:
+        scenario_id: varchar
+        run_id: varchar
+        run_date: varchar
+        week_start: varchar
+        manufacturer: varchar
+        customer: varchar
+        invalid_code: varchar
+        reagent_lot: varchar
+        is_invalid: integer

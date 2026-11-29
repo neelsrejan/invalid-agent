@@ -2,7 +2,8 @@
 
 Story weeks are 1, 2, 3, and 4. Each week uses the rows in hand as of
 that week. The page does not offer a week switcher. Every number in the
-returned view comes from those rows.
+returned view comes from those rows, except the saved week rate, which is
+read from the warehouse when that file is present.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from invalid_agent.metrics.pareto import pareto
 from invalid_agent.metrics.rates import overall_rate, stratified_rates
 from invalid_agent.metrics.spc import p_chart
 from invalid_agent.nodes.planner import build_plan
+from invalid_agent.warehouse.read import read_latest_week
 from invalid_agent.ui.plain import (
     cause_plain,
     code_plain,
@@ -207,6 +209,7 @@ def build_week_view(scenario: dict[str, Any], frame: pd.DataFrame, story_week: i
         "unit": unit,
         "held_runs": held_runs,
         "quality_lines": quality_lines,
+        "mart_sentence": _mart_sentence(read_latest_week(str(scenario.get("id") or ""))),
         "window_sentence": (
             "The whole file is in hand."
             if whole
@@ -293,6 +296,16 @@ def beat_lines(view: dict[str, Any], beat_id: str) -> list[str]:
     else:
         lines = [view["case_line"]]
     return [line for line in lines if str(line).strip()]
+
+
+def _mart_sentence(mart: dict[str, Any] | None) -> str:
+    if not mart:
+        return ""
+    rate = format_percent(float(mart["invalid_rate"]))
+    return (
+        f"Saved rate table, week starting {mart['week_start']}: "
+        f"{int(mart['invalids'])} of {int(mart['runs'])} ({rate})."
+    )
 
 
 def _estimable(scenario: dict[str, Any], frame: pd.DataFrame) -> bool:
