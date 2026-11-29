@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from invalid_agent.config import Settings
-from invalid_agent.integrations.agile import POINTS_PROPERTY, SPRINT_NAME, points_label
+from invalid_agent.integrations.jira_constants import POINTS_PROPERTY, SPRINT_NAME, points_label
 
 
 class Transport(Protocol):
@@ -482,23 +482,45 @@ class TicketBoard:
             try:
                 current = self._transport.request("GET", f"/rest/api/3/issue/{key}?fields={field}", None)
                 value = ((current.get("fields") or {}) if isinstance(current, dict) else {}).get(field)
-                if _points_match(value, points):
+                wrote = False
+                if not _points_match(value, points):
+                    self._transport.request("PUT", f"/rest/api/3/issue/{key}", {"fields": {field: points}})
+                    wrote = True
+                cleaned = self._reconcile_points_labels(key, None)
+                if not wrote and not cleaned:
                     return self._ok("skipped", key, creates=0)
-                self._transport.request("PUT", f"/rest/api/3/issue/{key}", {"fields": {field: points}})
                 return {**self._ok("points-field", key, creates=0), "field": field}
             except Exception:
                 pass
         stored = self._read_points_property(key)
         label = points_label(points)
-        if stored == points:
+        wrote = False
+        if not _points_match(stored, points):
+            self._transport.request(
+                "PUT",
+                f"/rest/api/3/issue/{key}/properties/{POINTS_PROPERTY}",
+                {"points": points},
+            )
+            wrote = True
+        cleaned = self._reconcile_points_labels(key, label)
+        if not wrote and not cleaned:
             return self._ok("skipped", key, creates=0)
-        self._transport.request(
-            "PUT",
-            f"/rest/api/3/issue/{key}/properties/{POINTS_PROPERTY}",
-            {"points": points},
-        )
-        self.add_labels(key, [label])
         return {**self._ok("points-property", key, creates=0), "label": label}
+
+    def _reconcile_points_labels(self, key: str, wanted: str | None) -> bool:
+        """Drop points-N labels that are not the current count. Return whether a label changed."""
+        payload = self._transport.request("GET", f"/rest/api/3/issue/{key}?fields=labels", None)
+        current = ((payload.get("fields") or {}) if isinstance(payload, dict) else {}).get("labels") or []
+        labels = [str(item) for item in current]
+        stale = [label for label in labels if label.startswith("points-") and label != wanted]
+        missing = bool(wanted) and wanted not in labels
+        if not stale and not missing:
+            return False
+        update = [{"remove": label} for label in stale]
+        if missing and wanted:
+            update.append({"add": wanted})
+        self._transport.request("PUT", f"/rest/api/3/issue/{key}", {"update": {"labels": update}})
+        return True
 
     def _read_points_property(self, key: str) -> int | None:
         try:
@@ -573,7 +595,11 @@ class TicketBoard:
             return {"ok": True, "supported": False, "reason": "no board", "creates": 0, "action": "no-sprint"}
         board_id = values[0].get("id")
         try:
-            listed = self._transport.request("GET", f"/rest/agile/1.0/board/{board_id}/sprint", None)
+            listed = self._transport.request(
+                "GET",
+                f"/rest/agile/1.0/board/{board_id}/sprint?state=active,future",
+                None,
+            )
         except Exception as exc:
             return {
                 "ok": True,
@@ -586,7 +612,11 @@ class TicketBoard:
         sprints = listed.get("values") if isinstance(listed, dict) else None
         sprint_id = None
         for sprint in sprints or []:
-            if isinstance(sprint, dict) and str(sprint.get("name") or "") == SPRINT_NAME:
+            if not isinstance(sprint, dict):
+                continue
+            if str(sprint.get("state") or "").casefold() == "closed":
+                continue
+            if str(sprint.get("name") or "") == SPRINT_NAME:
                 sprint_id = sprint.get("id")
                 break
         return {
@@ -620,7 +650,9 @@ class TicketBoard:
             labels = (issue.get("fields") or {}).get("labels") or []
             issue_key = str(issue.get("key") or "")
             if label in labels and issue_key:
-                return self._ok("reused", issue_key, creates=0)
+                reused = self._ok("reused", issue_key, creates=0)
+                reused["epic_key"] = self._find_epic()
+                return reused
         epic_key = self._find_epic()
         needed = 1 if epic_key else 2
         if creates_used + needed > self.create_limit:
@@ -645,7 +677,9 @@ class TicketBoard:
         fields.update(self._epic_link(epic_key))
         created = self.create(fields)
         creates += 1
-        return self._ok("created", created.get("key", ""), creates=creates)
+        filed = self._ok("created", created.get("key", ""), creates=creates)
+        filed["epic_key"] = epic_key
+        return filed
 
     def _sync_step(
         self,

@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 _SRC = Path(__file__).resolve().parents[1] / "src"
@@ -195,6 +196,11 @@ def _init_state(ids: list[str]) -> None:
         st.session_state.deck_bytes = None
         st.session_state.deck_error = False
         st.session_state.jira_keys = {}
+        st.session_state.jira_plan_keys = {}
+        st.session_state.jira_plan_weeks = {}
+        st.session_state.jira_plan_status = {}
+        st.session_state.jira_status_error = False
+        st.session_state.jira_status_at = 0
         st.session_state._scroll_week = None
     st.session_state.locked_case = current
 
@@ -944,7 +950,6 @@ def _jira_sync_button(view: dict, step_id: str) -> None:
 def _render_jira_activity() -> None:
     notice = str(st.session_state.get("jira_notice") or "").strip()
     if _jira_write_allowed():
-        _refresh_plan_status()
         if notice:
             st.success(notice)
         statuses = dict(st.session_state.get("jira_plan_status") or {})
@@ -963,6 +968,9 @@ def _render_jira_activity() -> None:
                 st.caption(
                     "Ticket status from Jira. " + ", ".join(f"{task_id} is {name}" for task_id, name in shown.items())
                 )
+        if st.session_state.get("jira_plan_keys") and st.button("Refresh from Jira", key="jira-refresh-status"):
+            _refresh_plan_status(force=False)
+            st.rerun()
         st.subheader("Jira activity")
         rows = list(st.session_state.get("jira_activity") or [])
         if not rows:
@@ -1212,7 +1220,14 @@ def _render_closeout_charts(view: dict, scenario: dict, week: int) -> None:
             swimlane_markdown,
             swimlane_mermaid,
         )
-        from invalid_agent.integrations.agile import burndown_csv, burndown_from_statuses, burndown_png, burndown_rows
+        from invalid_agent.integrations.agile import (
+            burndown_csv,
+            burndown_from_statuses,
+            burndown_png,
+            burndown_rows,
+            burndown_title,
+            overlay_jira,
+        )
         from invalid_agent.artifacts.gantt import gantt_figure
         from invalid_agent.nodes.planner import build_plan, build_risks
 
@@ -1253,14 +1268,13 @@ def _render_closeout_charts(view: dict, scenario: dict, week: int) -> None:
         )
     rows = burndown_rows([(cursor, item) for cursor, item, _risks in history])
     statuses = dict(st.session_state.get("jira_plan_status") or {})
-    jira_row = burndown_from_statuses(plan, statuses, story_week)
-    if jira_row is not None:
-        rows = [*rows[:-1], jira_row] if rows else [jira_row]
-    source = rows[-1]["source"] if rows else "plan"
-    if source == "jira":
-        st.caption("These remaining points come from Jira statuses. A task counts until it is done.")
-    else:
-        st.caption("These remaining points come from the plan. A task counts until it is done.")
+    rows = overlay_jira(rows, burndown_from_statuses(plan, statuses, story_week))
+    finished = int(rows[-1]["completed_points"]) if rows else 0
+    st.caption(
+        f"{finished} points were finished this week. "
+        "The scope line is every task on the plan. The ideal line falls to zero. "
+        f"The source is {burndown_title(rows)}."
+    )
     st.download_button(
         "Download the burndown",
         data=burndown_csv(rows),
@@ -1512,6 +1526,7 @@ def _sync_plan(view: dict, scenario: dict, week: int) -> None:
         messages.append("No sprint on this site. The burndown stays on the plan.")
     elif sprint.get("supported") is True:
         st.session_state.jira_sprint_name = str(sprint.get("sprint_name") or "")
+    _refresh_plan_status(force=True)
     st.session_state.jira_notice = " ".join(message for message in messages if message)
 
 
@@ -1523,9 +1538,16 @@ def _render_plan_sync(view: dict, scenario: dict, week: int) -> None:
         st.rerun()
 
 
-def _refresh_plan_status() -> None:
+def _refresh_plan_status(*, force: bool = False) -> None:
     keys = dict(st.session_state.get("jira_plan_keys") or {})
     if not keys or not _jira_write_allowed():
+        return
+    cached_at = float(st.session_state.get("jira_status_at") or 0)
+    if (
+        not force
+        and isinstance(st.session_state.get("jira_plan_status"), dict)
+        and time.time() - cached_at < 60
+    ):
         return
     board = _jira_board()
     if board is None:
@@ -1539,6 +1561,7 @@ def _refresh_plan_status() -> None:
         statuses[str(task_id)] = str(result.get("status") or "")
     st.session_state.jira_plan_status = statuses
     st.session_state.jira_status_error = False
+    st.session_state.jira_status_at = time.time()
 
 
 def _render_week_gate(view: dict, scenario: dict, week: int) -> None:

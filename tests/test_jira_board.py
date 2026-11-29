@@ -79,9 +79,12 @@ class MemorySite:
         if method == "PUT" and path.startswith("/rest/api/3/issue/"):
             issue = self._by_key(key)
             for change in (body or {}).get("update", {}).get("labels", []):
-                label = change.get("add")
-                if label and label not in issue["labels"]:
-                    issue["labels"].append(label)
+                added = change.get("add")
+                if added and added not in issue["labels"]:
+                    issue["labels"].append(added)
+                removed = change.get("remove")
+                if removed and removed in issue["labels"]:
+                    issue["labels"].remove(removed)
             return {}
         if method == "GET" and path.startswith("/rest/api/3/issue/"):
             issue = self._by_key(key)
@@ -160,6 +163,9 @@ class MemorySite:
 
     def posts(self, path: str) -> list[tuple]:
         return [call for call in self.calls if call[0] == "POST" and call[1] == path]
+
+    def posts_ending(self, suffix: str) -> list[tuple]:
+        return [call for call in self.calls if call[0] == "POST" and str(call[1]).endswith(suffix)]
 
 
 def _board(

@@ -6,7 +6,9 @@ from invalid_agent.integrations.agile import (
     burndown_from_statuses,
     burndown_png,
     burndown_rows,
+    burndown_title,
     gherkin_for_task,
+    overlay_jira,
     story_points,
     sync_plan,
     visible_statuses,
@@ -78,11 +80,11 @@ class AgileSite(MemorySite):
             if not self.board:
                 return {"values": []}
             return {"values": [{"id": 7, "name": "INV board"}]}
-        if path == "/rest/agile/1.0/board/7/sprint" and method == "GET":
+        if path.split("?")[0] == "/rest/agile/1.0/board/7/sprint" and method == "GET":
             return {"values": list(self.sprints)}
         if path == "/rest/agile/1.0/sprint" and method == "POST":
             self._sprint_n += 1
-            sprint = {"id": self._sprint_n, "name": (body or {}).get("name")}
+            sprint = {"id": self._sprint_n, "name": (body or {}).get("name"), "state": "future"}
             self.sprints.append(sprint)
             self.sprint_issues[self._sprint_n] = []
             return sprint
@@ -115,6 +117,8 @@ def test_burndown_matches_the_hand_checked_plan_points():
     assert by_week[1]["total_points"] == 36
     assert by_week[4]["total_points"] == 41
     assert by_week[4]["remaining_points"] == 2
+    assert [by_week[week]["completed_points"] for week in range(5)] == [0, 10, 8, 9, 12]
+    assert [by_week[week]["ideal_points"] for week in range(5)] == [36, 27, 18, 9, 0]
     text = burndown_csv(rows)
     assert "source" in text.splitlines()[0]
     assert "plan" in text
@@ -123,12 +127,25 @@ def test_burndown_matches_the_hand_checked_plan_points():
     assert "T12" not in week_notes(early, _risks, 1)["review"]
     assert "T12" not in week_notes(early, _risks, 1)["retro"]
     assert "R5" not in week_notes(early, _risks, 1)["retro"]
+    assert "Action: finish T4 before the next week." in week_notes(early, _risks, 1)["review"]
+    first_task = next(task for task in early["tasks"] if task["id"] == "T1")
+    assert gherkin_for_task(first_task, early["tasks"]) == (
+        "Given no earlier task is Done\n"
+        "When QA completes Confirm rate, interval, and strata\n"
+        "Then T1 is Done and T2, T3, T4, T9 are unblocked\n"
+    )
+    assert burndown_title(rows) == "plan"
     later, later_risks = _bad_lot(4)
     statuses = {task["id"]: "Done" for task in later["tasks"]}
     statuses["T10"] = "In Progress"
     jira_row = burndown_from_statuses(later, statuses, 4)
     assert jira_row["source"] == "jira"
     assert jira_row["remaining_points"] == story_points(next(task for task in later["tasks"] if task["id"] == "T10"))
+    mixed = overlay_jira(rows, jira_row)
+    assert mixed[-1]["source"] == "jira"
+    assert mixed[-1]["completed_points"] == 12
+    assert burndown_title(mixed) == "plan; week 4 from Jira"
+    assert burndown_png(mixed).startswith(b"\x89PNG")
     assert burndown_from_statuses(later, {"T1": "Done"}, 4) is None
 
 
@@ -154,15 +171,24 @@ def test_points_fall_back_to_a_property_and_a_second_sync_is_quiet(monkeypatch):
     assert site.properties[task_issue["key"]] == {"points": 3}
     assert "points-3" in task_issue["labels"]
     comments = "\n".join(site.comments[task_issue["key"]])
-    assert "Given T1 is on the plan" in comments
-    assert "When the owner is QA" in comments
-    assert "Then T1 is finished" in comments
+    for line in (
+        "Given no earlier task is Done",
+        "When QA completes Confirm rate, interval, and strata",
+        "Then T1 is Done and T2, T3, T4, T9 are unblocked",
+    ):
+        assert line in comments
     assert review_marker("plan-T1", "gherkin") in comments
-    assert review_marker("plan-week-1", "review-w1") in comments
-    assert review_marker("plan-week-1", "retro-w1") in comments
+    epic = next(issue for issue in site.issues if issue["type"] == "Epic")
+    epic_comments = "\n".join(site.comments[epic["key"]])
+    assert review_marker("plan-week-1", "review-w1") in epic_comments
+    assert review_marker("plan-week-1", "retro-w1") in epic_comments
+    assert "Action: finish T4 before the next week." in epic_comments
+    assert "Action: re-read R1 before adding a task." in epic_comments
+    assert review_marker("plan-week-1", "review-w1") not in comments
     assert not any(call[1] == "/rest/agile/1.0/sprint" for call in site.calls)
     creates = len(site.posts("/rest/api/3/issue"))
     comments_before = sum(len(rows) for rows in site.comments.values())
+    transitions_before = len(site.posts_ending("/transitions"))
     second = sync_plan(
         board,
         case_id="bad_lot",
@@ -175,7 +201,37 @@ def test_points_fall_back_to_a_property_and_a_second_sync_is_quiet(monkeypatch):
     assert all(result.get("ok") for result in second)
     assert len(site.posts("/rest/api/3/issue")) == creates
     assert sum(len(rows) for rows in site.comments.values()) == comments_before
+    assert len(site.posts_ending("/transitions")) == transitions_before
     assert sum(int(result.get("creates") or 0) for result in second) == 0
+    by_id = {issue["summary"].split(" ", 1)[0]: issue for issue in site.issues if issue["type"] != "Epic"}
+    assert by_id["T1"]["status"] == "Done"
+    assert by_id["T4"]["status"] == "In Progress"
+    assert by_id["T6"]["status"] == "To Do"
+    later_plan, later_risks = _bad_lot(2)
+    later_notes = week_notes(later_plan, later_risks, 2)
+    moved = len(site.posts_ending("/transitions"))
+    sync_plan(
+        board,
+        case_id="bad_lot",
+        tasks=later_plan["tasks"],
+        week=2,
+        review=later_notes["review"],
+        retro=later_notes["retro"],
+        creates_used=0,
+    )
+    assert by_id["T4"]["status"] == "Done"
+    assert len(site.posts_ending("/transitions")) > moved
+    held = len(site.posts_ending("/transitions"))
+    sync_plan(
+        board,
+        case_id="bad_lot",
+        tasks=later_plan["tasks"],
+        week=2,
+        review=later_notes["review"],
+        retro=later_notes["retro"],
+        creates_used=0,
+    )
+    assert len(site.posts_ending("/transitions")) == held
 
 
 def test_story_points_field_is_used_when_the_site_has_it(monkeypatch):
@@ -237,6 +293,68 @@ def test_a_field_the_screen_rejects_falls_back_to_the_property(monkeypatch):
     task_issue = next(issue for issue in site.issues if issue["summary"].startswith("T1 "))
     assert site.properties[task_issue["key"]] == {"points": 3}
     assert "points-3" in task_issue["labels"]
+
+
+def test_a_closed_sprint_is_not_reused(monkeypatch):
+    clear_board_caches()
+    site = AgileSite(board=True)
+    site.sprints.append({"id": 9, "name": SPRINT_NAME, "state": "closed"})
+    board, _site = _board(monkeypatch, site)
+    task = {
+        "id": "T1",
+        "name": "Confirm the rate",
+        "owner": "QA",
+        "start": "2025-01-01",
+        "end": "2025-01-04",
+        "depends_on": [],
+        "sim_week": 0,
+        "status": "To Do",
+    }
+    result = sync_plan(board, case_id="case", tasks=[task], week=1, review="r", retro="r", creates_used=0)
+    assert result[-1]["sprint_id"] != 9
+    assert site.sprints[-1]["state"] == "future"
+
+
+def test_stale_points_labels_are_removed(monkeypatch):
+    clear_board_caches()
+    site = AgileSite()
+    board, _site = _board(monkeypatch, site)
+    task = {
+        "id": "T1",
+        "name": "Confirm the rate",
+        "owner": "QA",
+        "start": "2025-01-01",
+        "end": "2025-01-04",
+        "depends_on": [],
+        "sim_week": 0,
+        "status": "To Do",
+    }
+    sync_plan(board, case_id="case", tasks=[task], week=1, review="r", retro="r", creates_used=0)
+    task_issue = next(issue for issue in site.issues if issue["summary"].startswith("T1 "))
+    task_issue["labels"].append("points-9")
+    puts = sum(1 for call in site.calls if call[0] == "PUT" and call[1] == f"/rest/api/3/issue/{task_issue['key']}")
+    board.ensure_points(task_issue["key"], 3)
+    assert "points-9" not in task_issue["labels"]
+    assert "points-3" in task_issue["labels"]
+    board.ensure_points(task_issue["key"], 3)
+    later = sum(1 for call in site.calls if call[0] == "PUT" and call[1] == f"/rest/api/3/issue/{task_issue['key']}")
+    assert later == puts + 1
+
+
+def test_importing_the_jira_client_does_not_load_matplotlib():
+    import subprocess
+    import sys
+
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys\nimport invalid_agent.integrations.jira\nraise SystemExit(0 if 'matplotlib' not in sys.modules else 1)\n",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert probe.returncode == 0, probe.stderr
 
 
 def test_sprint_assign_is_once_and_a_missing_board_stays_on_the_plan(monkeypatch):

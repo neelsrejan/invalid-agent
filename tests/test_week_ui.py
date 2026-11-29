@@ -501,6 +501,7 @@ def test_write_buttons_stay_hidden_without_the_owner_passcode(monkeypatch):
     keys = _button_keys(app)
     assert "jira-file-all" not in keys
     assert "jira-sync-plan" not in keys
+    assert "jira-refresh-status" not in keys
     assert "jira-unlock" not in keys
     assert not any(key.startswith("jira-file-") for key in keys)
     assert "File all in Jira" not in visible
@@ -549,3 +550,76 @@ def test_owner_passcode_unlocks_file_all_and_a_second_click_posts_nothing(monkey
     assert not app.exception, app.exception
     assert len(site.posts("/rest/api/3/issue")) == before
     assert "Jira already up to date" in str(app.session_state.get("jira_notice") or "")
+
+
+def test_a_rerun_does_not_read_jira_status(monkeypatch):
+    import time
+
+    from test_jira_board import MemorySite
+
+    _set_jira(monkeypatch)
+    site = MemorySite()
+    site.issues.append(
+        {"key": "INV-9", "summary": "T1", "labels": [], "status": "To Do", "type": "Task", "fields": {}}
+    )
+    _patch_jira_transport(monkeypatch, site)
+    app = _run_app(monkeypatch)
+    app.session_state["jira_write_unlocked"] = True
+    app.session_state["jira_plan_keys"] = {"T1": "INV-9"}
+    app.session_state["jira_plan_weeks"] = {"T1": 0}
+    site.calls.clear()
+    app.run()
+    assert not app.exception, app.exception
+    assert not [call for call in site.calls if call[0] == "GET"]
+
+    def status_gets():
+        return [call for call in site.calls if call[0] == "GET" and "fields=status" in str(call[1])]
+
+    app = _click_key(app, "jira-refresh-status")
+    assert len(status_gets()) == 1
+    assert "T1 is To Do" in _visible(app)
+    app.run()
+    assert len(status_gets()) == 1
+    app = _click_key(app, "jira-refresh-status")
+    assert len(status_gets()) == 1
+    app.session_state["jira_status_at"] = time.time() - 120
+    app = _click_key(app, "jira-refresh-status")
+    assert len(status_gets()) == 2
+
+
+def test_plan_status_does_not_follow_the_next_case(monkeypatch):
+    from invalid_agent.nodes.planner import build_plan
+
+    _set_jira(monkeypatch)
+    app = _run_app(monkeypatch)
+    scenario = load_scenario(ROOT / "scenarios" / "bad_lot.yaml")
+    plan = build_plan(scenario, {"cause": "bad_reagent_lot", "level": "L-4419"}, week=4)
+    statuses = {task["id"]: "AlphaOnly" for task in plan["tasks"]}
+    app.session_state["jira_write_unlocked"] = True
+    app.session_state["scenario_id"] = "bad_lot"
+    app.session_state["locked_case"] = "bad_lot"
+    app.session_state["unlocked_week"] = 4
+    app.session_state["story_week"] = 4
+    app.session_state["finished"] = False
+    app.session_state["jira_plan_status"] = statuses
+    app.session_state["jira_plan_keys"] = {task["id"]: f"INV-{task['id']}" for task in plan["tasks"]}
+    app.session_state["jira_plan_weeks"] = {task["id"]: int(task["sim_week"]) for task in plan["tasks"]}
+    app.run()
+    assert not app.exception, app.exception
+    visible = _visible(app)
+    assert "AlphaOnly" in visible
+    assert "week 4 from Jira" in visible
+    app.session_state["scenario_id"] = "drift_clear"
+    app.run()
+    assert not app.exception, app.exception
+    assert "AlphaOnly" not in _visible(app)
+    assert app.session_state["jira_plan_status"] == {}
+    assert app.session_state["jira_plan_keys"] == {}
+    app.session_state["unlocked_week"] = 4
+    app.session_state["story_week"] = 4
+    app.run()
+    assert not app.exception, app.exception
+    later = _visible(app)
+    assert "AlphaOnly" not in later
+    assert "week 4 from Jira" not in later
+    assert "The source is plan." in later
