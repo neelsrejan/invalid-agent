@@ -31,6 +31,10 @@ def test_week_four_writes_a_deck_and_a_projection(tmp_path, monkeypatch):
     assert "L-4419" in text
     assert "synthetic planning costs" in text
     assert "not a company valuation" in text
+    assert "External failure is not priced." in text
+    assert "The spike costs $" in text
+    assert "Stopping the leading group costs $" in text
+    assert "$250" not in text
     assert "The recommendation still comes from the counts." in text
     assert "Quality cost" in closeout
     assert "not a company valuation" in closeout

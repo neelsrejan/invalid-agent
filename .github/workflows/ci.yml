@@ -26,6 +26,19 @@ jobs:
         run: python evals/run_eval.py --backend deterministic --limit 5 --smoke
       - name: Eval gate
         run: python evals/run_eval.py --backend deterministic --gate
+      - name: Warehouse
+        if: matrix.python-version == '3.12'
+        env:
+          DBT_DUCKDB_PATH: out/warehouse.duckdb
+          INVALID_MART_PATH: out/warehouse.duckdb
+          DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+          DO_NOT_TRACK: "1"
+        run: |
+          python -m pip install -e ".[warehouse]"
+          mkdir -p out
+          python -m invalid_agent.warehouse.export
+          dbt build --project-dir dbt --profiles-dir dbt
+          python -c "from invalid_agent.warehouse.read import read_latest_week; row = read_latest_week('bad_lot'); assert row and row['runs'] > 0 and 0 <= row['invalid_rate'] <= 1 and row['days'] >= 1, row"
       - name: Upload eval report
         if: matrix.python-version == '3.12' && always()
         uses: actions/upload-artifact@v4

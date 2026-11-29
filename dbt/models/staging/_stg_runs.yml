@@ -1,0 +1,32 @@
+version: 2
+
+models:
+  - name: stg_runs
+    description: >
+      One row per run from the practice generator. Practice rows have no
+      device manufacturer, so manufacturer is the customer and party_kind
+      is customer.
+    columns:
+      - name: run_id
+        tests: [not_null, unique]
+      - name: scenario_id
+        tests: [not_null]
+      - name: week_start
+        tests: [not_null]
+      - name: reagent_lot
+        tests: [not_null]
+      - name: invalid_code
+        tests: [not_null]
+      - name: is_invalid
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [0, 1]
+                quote: false
+      - name: party_kind
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["manufacturer", "customer"]

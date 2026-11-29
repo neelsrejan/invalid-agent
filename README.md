@@ -216,7 +216,11 @@ Built Plotly charts on the close-out (a weekly rate chart with rule-1 points mar
 
 ## Quality cost
 
-The week-4 close-out and one exec-deck slide price a quality-cost case on the practice file. Prevention is $2 on each run. Appraisal is $4 on each run. Internal failure uses the file's planning cost on each invalid inside the promised count. External failure is $250 on each invalid in the spike above that count. Stopping the leading group is $40 on each run in that group. The dollars are synthetic planning costs. They are not an invoice and not a company valuation. The recommendation still comes from the counts. A file of problem reports does not get those dollars.
+The week-4 close-out and one exec-deck slide price a quality-cost case on the practice file. Prevention is $2 on each run. Appraisal is $4 on each run. Internal failure uses the file's planning cost on each lab invalid. That is the repeat test, the reagent, and tech time. The spike, the lab invalids above the promised count, is part of that internal cost. External failure is not priced. It would cover delayed results, repeat patient draws, and complaints, and this file does not count those. Stopping the leading group is $40 on each run in that group. The dollars are synthetic planning costs. They are not an invoice and not a company valuation. The recommendation still comes from the counts. A file of problem reports does not get those dollars.
+
+## Warehouse
+
+`python -m invalid_agent.warehouse.export` writes `dbt/seeds/runs.csv` from the `bad_lot` generator. `dbt build --project-dir dbt --profiles-dir dbt` builds DuckDB marts for the invalid rate by week, lot, and manufacturer, and by code as each code's invalids over all runs. Practice rows have no device manufacturer, so that mart groups the customer. CI runs that build. On week 4 the page reads the latest week from `out/warehouse.duckdb` when the file is present. A week shorter than 7 days shows its day count. Weeks 1 to 3 do not show it. If the file is missing, as on Streamlit Community Cloud, the page keeps the rates computed in the app. The Neon read path is unchanged.
 
 ## Limits
 
@@ -225,7 +229,7 @@ The week-4 close-out and one exec-deck slide price a quality-cost case on the pr
 - The projection clears the leading stratum on the same file. It is not observed follow-up. `bad_lot` never turns Green, because the file is not rewritten.
 - Laptop snapshot folders under `C:\Users\neels\Grok_Bot\Project_Agent\` are not created here. Annotated tags `session-1` through `session-9` are the snapshots. Check out the tag and copy the tree.
 - Narrated MP4s are the academy on GitHub Pages, not files in `main`. Each session is two short clips pinned at tag `academy-v2` (`d057d3e`), not a line-by-line reading of every file. `academy/narration/` is that script. The logic traces under `docs/sessions/` remain the build diary.
-- No agent swarm, no extra integrations, no fine-tune.
+- No agent swarm and no fine-tune.
 
 ## Layout
 

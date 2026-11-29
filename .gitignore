@@ -16,6 +16,11 @@ neon.ts
 package.json
 package-lock.json
 out/
+dbt/target/
+dbt/logs/
+dbt/dbt_packages/
+dbt/seeds/runs.csv
+dbt/.user.yml
 data/cache/
 .streamlit/secrets.toml
 *.gguf

@@ -242,7 +242,7 @@ def _page_chrome(banner: str) -> None:
     )
 
 
-_VIEW_SCHEMA = 4
+_VIEW_SCHEMA = 5
 
 
 @st.cache_data(show_spinner=False)
@@ -1210,6 +1210,9 @@ def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
     for line in hints_for(step_id):
         st.markdown(_say(line))
     st.caption(str(facts.get("share_line") or "invalid share of field problem reports"))
+    mart_line = str(view.get("mart_sentence") or "").strip()
+    if mart_line:
+        st.caption(mart_line)
     if step_id == "eda":
         st.markdown(
             "Note: companies with fewer than 100 reports are marked too few reports to judge and are not flagged."

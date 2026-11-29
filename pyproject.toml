@@ -28,7 +28,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "duckdb>=1.1"]
+warehouse = ["dbt-duckdb>=1.11,<1.12"]
 
 [project.scripts]
 invalid-agent = "invalid_agent.graph:main"
