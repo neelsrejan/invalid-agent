@@ -668,6 +668,13 @@ def _record_jira(result: dict, phrase: str) -> str:
     ticket_id = str(result.get("ticket_id") or "")
     if key and ticket_id:
         st.session_state.jira_keys[_jira_cache_id(ticket_id)] = key
+        if ticket_id.startswith("plan-") and ticket_id.count("-") == 1:
+            task_id = ticket_id.removeprefix("plan-")
+            plan_keys = st.session_state.setdefault("jira_plan_keys", {})
+            plan_keys[task_id] = key
+            if "sim_week" in result:
+                weeks = st.session_state.setdefault("jira_plan_weeks", {})
+                weeks[task_id] = int(result["sim_week"])
     if result.get("action") == "rate-limited":
         limit = int(result.get("limit") or 25)
         scope = str(result.get("scope") or "session")
@@ -937,8 +944,25 @@ def _jira_sync_button(view: dict, step_id: str) -> None:
 def _render_jira_activity() -> None:
     notice = str(st.session_state.get("jira_notice") or "").strip()
     if _jira_write_allowed():
+        _refresh_plan_status()
         if notice:
             st.success(notice)
+        statuses = dict(st.session_state.get("jira_plan_status") or {})
+        if st.session_state.get("jira_status_error"):
+            st.caption("Jira status could not be read.")
+        elif statuses:
+            with checkout(_SRC):
+                from invalid_agent.integrations.agile import visible_statuses
+
+            shown = visible_statuses(
+                statuses,
+                dict(st.session_state.get("jira_plan_weeks") or {}),
+                int(st.session_state.get("story_week") or 0),
+            )
+            if shown:
+                st.caption(
+                    "Ticket status from Jira. " + ", ".join(f"{task_id} is {name}" for task_id, name in shown.items())
+                )
         st.subheader("Jira activity")
         rows = list(st.session_state.get("jira_activity") or [])
         if not rows:
@@ -1188,6 +1212,7 @@ def _render_closeout_charts(view: dict, scenario: dict, week: int) -> None:
             swimlane_markdown,
             swimlane_mermaid,
         )
+        from invalid_agent.integrations.agile import burndown_csv, burndown_from_statuses, burndown_png, burndown_rows
         from invalid_agent.artifacts.gantt import gantt_figure
         from invalid_agent.nodes.planner import build_plan, build_risks
 
@@ -1226,6 +1251,30 @@ def _render_closeout_charts(view: dict, scenario: dict, week: int) -> None:
             mime=mime,
             key=_widget_key(week, "closeout", filename),
         )
+    rows = burndown_rows([(cursor, item) for cursor, item, _risks in history])
+    statuses = dict(st.session_state.get("jira_plan_status") or {})
+    jira_row = burndown_from_statuses(plan, statuses, story_week)
+    if jira_row is not None:
+        rows = [*rows[:-1], jira_row] if rows else [jira_row]
+    source = rows[-1]["source"] if rows else "plan"
+    if source == "jira":
+        st.caption("These remaining points come from Jira statuses. A task counts until it is done.")
+    else:
+        st.caption("These remaining points come from the plan. A task counts until it is done.")
+    st.download_button(
+        "Download the burndown",
+        data=burndown_csv(rows),
+        file_name="burndown.csv",
+        mime="text/csv",
+        key=_widget_key(week, "closeout", "burndown-csv"),
+    )
+    st.download_button(
+        "Download the burndown chart",
+        data=burndown_png(rows),
+        file_name="burndown.png",
+        mime="image/png",
+        key=_widget_key(week, "closeout", "burndown-png"),
+    )
 
 
 def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
@@ -1424,6 +1473,74 @@ def _scroll_to_week(week: int) -> None:
     )
 
 
+def _sync_plan(view: dict, scenario: dict, week: int) -> None:
+    if not _jira_write_allowed():
+        st.session_state.jira_notice = "Jira is read-only on the public demo. These tickets stay in the app."
+        return
+    board = _jira_board()
+    if board is None:
+        st.session_state.jira_notice = "Jira isn't configured. These tickets stay in the app."
+        return
+    with checkout(_SRC):
+        from invalid_agent.integrations.agile import sync_plan, week_notes
+        from invalid_agent.nodes.planner import build_plan, build_risks
+
+    story_week = int(week)
+    top = {
+        "cause": str(view.get("cause") or "no_single_cause"),
+        "level": str(view.get("level") or ""),
+    }
+    plan = build_plan(scenario, top, story_week)
+    risks = build_risks(top, story_week)
+    notes = week_notes(plan, risks, story_week)
+    try:
+        results = sync_plan(
+            board,
+            case_id=str(scenario.get("id") or st.session_state.get("scenario_id") or ""),
+            tasks=list(plan["tasks"]),
+            week=story_week,
+            review=notes["review"],
+            retro=notes["retro"],
+            creates_used=int(st.session_state.get("jira_creates") or 0),
+        )
+    except Exception:
+        st.session_state.jira_notice = "Jira was not updated. The ticket stays in the app."
+        return
+    messages = [_record_jira(result, str(result.get("action") or "updated")) for result in results]
+    sprint = results[-1] if results else {}
+    if sprint.get("supported") is False:
+        messages.append("No sprint on this site. The burndown stays on the plan.")
+    elif sprint.get("supported") is True:
+        st.session_state.jira_sprint_name = str(sprint.get("sprint_name") or "")
+    st.session_state.jira_notice = " ".join(message for message in messages if message)
+
+
+def _render_plan_sync(view: dict, scenario: dict, week: int) -> None:
+    if not _jira_write_allowed():
+        return
+    if st.button("Sync the plan to Jira", key="jira-sync-plan"):
+        _sync_plan(view, scenario, week)
+        st.rerun()
+
+
+def _refresh_plan_status() -> None:
+    keys = dict(st.session_state.get("jira_plan_keys") or {})
+    if not keys or not _jira_write_allowed():
+        return
+    board = _jira_board()
+    if board is None:
+        return
+    statuses: dict[str, str] = {}
+    for task_id, key in keys.items():
+        result = board.issue_status(str(key))
+        if not result.get("ok"):
+            st.session_state.jira_status_error = True
+            return
+        statuses[str(task_id)] = str(result.get("status") or "")
+    st.session_state.jira_plan_status = statuses
+    st.session_state.jira_status_error = False
+
+
 def _render_week_gate(view: dict, scenario: dict, week: int) -> None:
     with checkout(_SRC):
         from invalid_agent.artifacts.controls import burn_sentence, go_no_go, schedule
@@ -1438,6 +1555,17 @@ def _render_week_gate(view: dict, scenario: dict, week: int) -> None:
     risks = build_risks(top, story_week)
     st.caption(go_no_go(plan, risks, story_week))
     st.caption(burn_sentence(plan, schedule(plan), story_week))
+    with checkout(_SRC):
+        from invalid_agent.integrations.agile import week_notes
+
+    notes = week_notes(plan, risks, story_week)
+    st.download_button(
+        "Download the week note",
+        data=(notes["review"] + notes["retro"]).encode("utf-8"),
+        file_name=f"week-{story_week}-notes.md",
+        mime="text/markdown",
+        key=_widget_key(week, "notes"),
+    )
 
 
 def _render_guided(rows: list[tuple[Path, dict, str]], rules_only: bool) -> None:
@@ -1475,6 +1603,7 @@ def _render_guided(rows: list[tuple[Path, dict, str]], rules_only: bool) -> None
     st.subheader(f"{progress_label(week, 0)} — {step.title}")
     st.markdown(plain_case_label(str(scenario.get("title") or "")))
     _render_week_gate(view, scenario, week)
+    _render_plan_sync(view, scenario, week)
     _render_carried(week)
     _render_audit(view, step.id, scenario, week)
     _render_talk(view, step.id, week, rules_only)

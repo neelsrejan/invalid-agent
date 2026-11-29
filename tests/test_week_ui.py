@@ -500,6 +500,7 @@ def test_write_buttons_stay_hidden_without_the_owner_passcode(monkeypatch):
     visible = _visible(app)
     keys = _button_keys(app)
     assert "jira-file-all" not in keys
+    assert "jira-sync-plan" not in keys
     assert "jira-unlock" not in keys
     assert not any(key.startswith("jira-file-") for key in keys)
     assert "File all in Jira" not in visible
@@ -528,6 +529,7 @@ def test_owner_passcode_unlocks_file_all_and_a_second_click_posts_nothing(monkey
     app = _click_key(app, "jira-unlock")
     assert not app.exception, app.exception
     assert "jira-file-all" in _button_keys(app)
+    assert "jira-sync-plan" in _button_keys(app)
     assert app.session_state.get("jira_write_unlocked") is True
     app = _click_key(app, "jira-file-all")
     assert not app.exception, app.exception

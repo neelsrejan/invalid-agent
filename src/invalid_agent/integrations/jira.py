@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from invalid_agent.config import Settings
+from invalid_agent.integrations.agile import POINTS_PROPERTY, SPRINT_NAME, points_label
 
 
 class Transport(Protocol):
@@ -226,6 +227,13 @@ def ticket_label(ticket_id: str, case_id: str) -> str:
         return "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in value)
 
     return f"inv-ticket-{safe(str(ticket_id))}-{safe(str(case_id or 'case'))}"
+
+
+def _points_match(value: Any, points: int) -> bool:
+    try:
+        return float(value) == float(points)
+    except (TypeError, ValueError):
+        return False
 
 
 def jql_project(project: str) -> str:
@@ -433,6 +441,168 @@ class TicketBoard:
             )
         except Exception as exc:
             return self._failure(exc, key=key)
+
+    def ensure_points(self, key: str, points: int) -> dict[str, Any]:
+        """Set story points on the discovered field, or the property and a points-N label."""
+        try:
+            return self._ensure_points(key, int(points))
+        except Exception as exc:
+            return self._failure(exc, key=key)
+
+    def issue_status(self, key: str) -> dict[str, Any]:
+        try:
+            payload = self._transport.request("GET", f"/rest/api/3/issue/{key}?fields=status", None)
+            name = ""
+            if isinstance(payload, dict):
+                name = str(((payload.get("fields") or {}).get("status") or {}).get("name") or "")
+            return {"ok": True, "action": "status", "key": key, "status": name, "creates": 0, "url": self.browse(key)}
+        except Exception as exc:
+            return self._failure(exc, key=key)
+
+    def ensure_sprint(self, keys: list[str], *, creates_used: int) -> dict[str, Any]:
+        """Assign keys to the investigation sprint when the Agile API allows it."""
+        try:
+            return self._ensure_sprint(keys, creates_used=creates_used)
+        except Exception as exc:
+            failed = self._failure(exc)
+            failed["supported"] = False
+            failed["reason"] = failed.get("error") or "error"
+            return failed
+
+    def _story_points_field(self) -> str:
+        found = self._field_map()
+        for name in ("Story Points", "Story point estimate"):
+            if found.get(name):
+                return found[name]
+        return ""
+
+    def _ensure_points(self, key: str, points: int) -> dict[str, Any]:
+        field = self._story_points_field()
+        if field:
+            try:
+                current = self._transport.request("GET", f"/rest/api/3/issue/{key}?fields={field}", None)
+                value = ((current.get("fields") or {}) if isinstance(current, dict) else {}).get(field)
+                if _points_match(value, points):
+                    return self._ok("skipped", key, creates=0)
+                self._transport.request("PUT", f"/rest/api/3/issue/{key}", {"fields": {field: points}})
+                return {**self._ok("points-field", key, creates=0), "field": field}
+            except Exception:
+                pass
+        stored = self._read_points_property(key)
+        label = points_label(points)
+        if stored == points:
+            return self._ok("skipped", key, creates=0)
+        self._transport.request(
+            "PUT",
+            f"/rest/api/3/issue/{key}/properties/{POINTS_PROPERTY}",
+            {"points": points},
+        )
+        self.add_labels(key, [label])
+        return {**self._ok("points-property", key, creates=0), "label": label}
+
+    def _read_points_property(self, key: str) -> int | None:
+        try:
+            payload = self._transport.request(
+                "GET",
+                f"/rest/api/3/issue/{key}/properties/{POINTS_PROPERTY}",
+                None,
+            )
+        except Exception:
+            return None
+        value = payload.get("value") if isinstance(payload, dict) else None
+        if isinstance(value, dict) and "points" in value:
+            return int(value["points"])
+        return None
+
+    def _ensure_sprint(self, keys: list[str], *, creates_used: int) -> dict[str, Any]:
+        probe = self._sprint_probe()
+        if not probe.get("supported"):
+            return probe
+        sprint_id = probe.get("sprint_id")
+        creates = 0
+        if not sprint_id:
+            if creates_used + 1 > self.create_limit:
+                limited = self._rate_limited(self.create_limit, scope="session")
+                limited["supported"] = True
+                return limited
+            created = self._transport.request(
+                "POST",
+                "/rest/agile/1.0/sprint",
+                {"name": SPRINT_NAME, "originBoardId": probe["board_id"]},
+            )
+            sprint_id = created.get("id") if isinstance(created, dict) else None
+            if not sprint_id:
+                return {**self._failure(RuntimeError("Jira returned no sprint")), "supported": False, "reason": "no sprint"}
+            creates = 1
+            probe["sprint_id"] = sprint_id
+        wanted = [key for key in keys if key]
+        if wanted:
+            present = self._sprint_issue_keys(int(sprint_id))
+            missing = [key for key in wanted if key not in present]
+            if missing:
+                self._transport.request(
+                    "POST",
+                    f"/rest/agile/1.0/sprint/{sprint_id}/issue",
+                    {"issues": missing},
+                )
+        return {
+            "ok": True,
+            "action": "sprint" if creates or wanted else "skipped",
+            "supported": True,
+            "reason": "sprint",
+            "board_id": probe.get("board_id"),
+            "sprint_id": sprint_id,
+            "sprint_name": SPRINT_NAME,
+            "creates": creates,
+            "key": wanted[0] if wanted else "",
+            "url": "",
+            "error": "",
+        }
+
+    def _sprint_probe(self) -> dict[str, Any]:
+        try:
+            payload = self._transport.request(
+                "GET",
+                f"/rest/agile/1.0/board?projectKeyOrId={jql_project(self.project)}",
+                None,
+            )
+        except Exception as exc:
+            return {"ok": True, "supported": False, "reason": type(exc).__name__, "creates": 0, "action": "no-sprint"}
+        values = payload.get("values") if isinstance(payload, dict) else None
+        if not values:
+            return {"ok": True, "supported": False, "reason": "no board", "creates": 0, "action": "no-sprint"}
+        board_id = values[0].get("id")
+        try:
+            listed = self._transport.request("GET", f"/rest/agile/1.0/board/{board_id}/sprint", None)
+        except Exception as exc:
+            return {
+                "ok": True,
+                "supported": False,
+                "reason": type(exc).__name__,
+                "board_id": board_id,
+                "creates": 0,
+                "action": "no-sprint",
+            }
+        sprints = listed.get("values") if isinstance(listed, dict) else None
+        sprint_id = None
+        for sprint in sprints or []:
+            if isinstance(sprint, dict) and str(sprint.get("name") or "") == SPRINT_NAME:
+                sprint_id = sprint.get("id")
+                break
+        return {
+            "ok": True,
+            "supported": True,
+            "reason": "sprint",
+            "board_id": board_id,
+            "sprint_id": sprint_id,
+            "creates": 0,
+            "action": "sprint",
+        }
+
+    def _sprint_issue_keys(self, sprint_id: int) -> set[str]:
+        payload = self._transport.request("GET", f"/rest/agile/1.0/sprint/{sprint_id}/issue", None)
+        issues = payload.get("issues") if isinstance(payload, dict) else None
+        return {str(issue.get("key") or "") for issue in issues or [] if isinstance(issue, dict)}
 
     def _file_ticket(
         self,
