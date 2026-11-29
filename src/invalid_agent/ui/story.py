@@ -118,7 +118,7 @@ def build_week_view(scenario: dict[str, Any], frame: pd.DataFrame, story_week: i
     unit = int(scenario.get("cost_per_invalid_usd", 85))
     cost = int(overall["k"]) * unit
     if week >= 4:
-        held_runs = int(top.get("n") or 0) if single else 0
+        held_runs = int(top.get("n") or 0) if single and summary["applied"] else 0
         quality_lines = list(
             quality_cost(
                 runs=int(overall["n"]),

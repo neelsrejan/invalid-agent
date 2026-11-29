@@ -216,7 +216,7 @@ Built Plotly charts on the close-out (a weekly rate chart with rule-1 points mar
 
 ## Quality cost
 
-The week-4 close-out and one exec-deck slide price a quality-cost case on the practice file. Prevention is $2 on each run. Appraisal is $4 on each run. Internal failure uses the file's planning cost on each invalid inside the promised count. External failure is $250 on each invalid in the spike above that count. Stopping the leading group is $40 on each run in that group. The dollars are synthetic planning costs. They are not an invoice and not a company valuation. The recommendation still comes from the counts. A file of problem reports does not get those dollars.
+The week-4 close-out and one exec-deck slide price a quality-cost case on the practice file. Prevention is $2 on each run. Appraisal is $4 on each run. Internal failure uses the file's planning cost on each lab invalid. That is the repeat test, the reagent, and tech time. The spike, the lab invalids above the promised count, is part of that internal cost. External failure is not priced. It would cover delayed results, repeat patient draws, and complaints, and this file does not count those. Stopping the leading group is $40 on each run in that group. The dollars are synthetic planning costs. They are not an invoice and not a company valuation. The recommendation still comes from the counts. A file of problem reports does not get those dollars.
 
 ## Limits
 

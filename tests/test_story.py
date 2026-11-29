@@ -105,6 +105,18 @@ def test_break_follows_the_ranker_and_skips_unreported():
     assert "Retest" not in names
 
 
+def test_week_four_holds_the_leading_group_only_when_the_projection_applies():
+    scenario = load_scenario(ROOT_SCENARIO)
+    from invalid_agent.sim.generate import generate
+
+    frame = generate(scenario)
+    early = build_week_view(scenario, frame, 2)
+    assert early["held_runs"] == 0
+    view = build_week_view(scenario, frame, 4)
+    assert view["projection_applied"] is True
+    assert 0 < view["held_runs"] < view["n"]
+
+
 def test_week_two_names_the_recheck_and_keeps_inv_1():
     scenario = load_scenario(ROOT_SCENARIO)
     from invalid_agent.sim.generate import generate

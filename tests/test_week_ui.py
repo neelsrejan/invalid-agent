@@ -301,6 +301,8 @@ def test_practice_closeout_draws_the_rate_chart_and_the_plan(monkeypatch):
     assert "not a clinical result" in visible
     assert "synthetic planning costs" in visible
     assert "not a company valuation" in visible
+    assert "External failure is not priced." in visible
+    assert "The spike costs $" in visible
     assert "The recommendation still comes from the counts." in visible
     assert "what-if on this same file" in visible
     assert "Each bar is one task on the investigation plan" in visible
