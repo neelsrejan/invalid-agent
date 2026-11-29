@@ -220,7 +220,7 @@ The week-4 close-out and one exec-deck slide price a quality-cost case on the pr
 
 ## Warehouse
 
-`python -m invalid_agent.warehouse.export` writes `dbt/seeds/runs.csv` from the `bad_lot` generator. `dbt build --project-dir dbt --profiles-dir dbt` builds DuckDB marts for the invalid rate by week, lot, and manufacturer, and by code as each code's invalids over all runs. Practice rows have no device manufacturer, so that mart groups the customer. CI runs that build. On week 4 the page reads the latest week from `out/warehouse.duckdb` when the file is present. A week shorter than 7 days shows its day count. Weeks 1 to 3 do not show it. If the file is missing, as on Streamlit Community Cloud, the page keeps the rates computed in the app. The Neon read path is unchanged.
+`python -m invalid_agent.warehouse.export` writes `dbt/seeds/runs.csv` from the `bad_lot` generator. `dbt build --project-dir dbt --profiles-dir dbt` builds DuckDB marts for the invalid rate by week, lot, and manufacturer, and by code as each code's invalids over all runs. Practice rows have no device manufacturer, so that mart groups the customer. CI runs that build. On week 4 the page reads the latest week from `out/warehouse.duckdb` when the file is present. A week shorter than 7 days shows its day count. Weeks 1 to 3 do not show it. If the file is missing, as on Streamlit Community Cloud, the page keeps the rates computed in the app. The Neon read path is unchanged. The lot relationship test points at `ref('runs')`, so a blank lot fails by design. Staging turns a blank into UNREPORTED, which is not a seed lot.
 
 ## Limits
 

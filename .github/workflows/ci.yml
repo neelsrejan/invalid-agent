@@ -26,6 +26,8 @@ jobs:
         run: python evals/run_eval.py --backend deterministic --limit 5 --smoke
       - name: Eval gate
         run: python evals/run_eval.py --backend deterministic --gate
+      - name: Ranking A/B
+        run: python evals/ab/run_ab.py --check
       - name: Warehouse
         if: matrix.python-version == '3.12'
         env:
