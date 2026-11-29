@@ -68,7 +68,7 @@ def test_export_writes_the_seed_columns(tmp_path):
 
 
 def test_code_rates_over_all_runs_sum_to_the_overall_rate():
-    """The by-code mart must use all scenario runs as the denominator."""
+    """Checks the code-rate math in pandas, not the SQL."""
     from pathlib import Path
 
     from invalid_agent.sim.generate import generate, load_scenario
@@ -79,5 +79,5 @@ def test_code_rates_over_all_runs_sum_to_the_overall_rate():
     coded = frame[frame["invalid"] & frame["invalid_code"].fillna("").ne("")]
     rates = coded.groupby("invalid_code").size() / total_runs
     assert not rates.empty
-    assert float((rates == 1).any()) == 0
+    assert not (rates == 1).any()
     assert abs(float(rates.sum()) - float(frame["invalid"].mean())) < 1e-12

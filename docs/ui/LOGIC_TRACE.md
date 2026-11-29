@@ -26,6 +26,8 @@ The title comes from `progress_label` (`src/invalid_agent/ui/guide.py:61`) and `
 
 The week view cache key is `_VIEW_SCHEMA` (`app/streamlit_app.py:245`). Press Reboot app once after a deploy that changes the view.
 
+The page does not run the ranking comparison. `score_scenario` (`evals/ab/run_ab.py:49`) scores one file. `discordant` (`evals/ab/run_ab.py:81`) and `exact_p` (`evals/ab/run_ab.py:89`) feed `decision` (`evals/ab/run_ab.py:96`). `main --check` (`evals/ab/run_ab.py:236`, check at `:243`) is the only report-sync check, and `tests/test_ab.py` runs it once per Python version. `REPORT_DATE` (`evals/ab/run_ab.py:29`) is a frozen readout. The protocol is `evals/ab/PROTOCOL.md`. The page still calls `rank_hypotheses`.
+
 ## Tickets and Action Items
 
 Ticket IDs stay `W{week}-{company-slug}` on week 1 and `W{week}-{company-slug}-{code}` on week 2 (`_ticket_id`, `app/streamlit_app.py:399`). The visible title is `W<n> (Independent review to <Company>): <plain title>` (`_review_title`, `app/streamlit_app.py:406`). Week 1's plain title is `Data alert: field validity issue above 1%`. A coded issue uses `Data alert:` plus `code_phrase` (`src/invalid_agent/ui/plain.py:322`), so `INV-MECH` reads as a mechanical problem. The same string is the Action Item button, the draft heading, the week-3 issue heading, the carried ticket, and the ticket page subheader. The id stays on the ticket page as **Id.**
