@@ -16,7 +16,7 @@ def test_six_one_sided_pairs_separate_and_five_do_not():
     assert exact_p(0, 0) is None
 
 
-def test_the_decision_follows_the_pre_registration():
+def test_the_decision_follows_the_protocol():
     assert decision(22, 9, exact_p(13, 0)).startswith("The evidence policy wins")
     assert decision(9, 22, exact_p(0, 13)).startswith("The keyword policy wins")
     assert decision(22, 18, exact_p(4, 0)) == "The test does not separate the two policies."

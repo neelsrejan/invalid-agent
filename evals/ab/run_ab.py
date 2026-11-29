@@ -1,11 +1,9 @@
-"""Run the protocol-first offline paired comparison and check the committed report.
+"""Run the protocol-first ranking comparison and check the committed report.
 
-The arms are two ranking policies, the evidence ranker and the keyword baseline.
-Neither calls a model. The protocol is ``evals/ab/PROTOCOL.md``.
-``--write`` writes the report. ``--check`` fails when the committed report differs.
-
-``REPORT_DATE`` is the date in the report filename. A new run means a new dated
-report file. Do not reuse this date for a later run.
+The arms are the evidence ranker and the keyword baseline. Neither calls a model.
+The protocol is ``evals/ab/PROTOCOL.md``. ``--write`` writes the report.
+``--check`` fails when the committed report differs from a fresh run.
+``REPORT_DATE`` is a frozen readout. A new run means a new dated file and a bumped constant.
 """
 
 from __future__ import annotations
@@ -28,7 +26,7 @@ from invalid_agent.metrics.hypotheses import rank_hypotheses
 from invalid_agent.sim.generate import generate, load_scenario
 from invalid_agent.ui.story import slice_through_story_week
 
-REPORT_DATE = "2026-11-29"
+REPORT_DATE = "2026-11-29"  # Frozen readout. Bump this when writing a new dated file.
 REPORT_PATH = _ROOT / "evals" / "reports" / f"ab_{REPORT_DATE}.md"
 HOLDOUT_IDS = frozenset({"bad_lot_noisy", "drift_late", "flat_border", "temp_mild"})
 WEEKS = (1, 2, 3, 4)
@@ -186,14 +184,14 @@ def render(rows: list[dict[str, Any]]) -> str:
         "",
         "The count is the first story week whose top-1 matches the label. Not reached means no week matched.",
         "",
-        "| Policy | Week 1 | Week 2 | Week 3 | Week 4 | Not reached | Median of reached | Stayed correct through week 4 |",
-        "|---|---:|---:|---:|---:|---:|---|---:|",
+        "| Policy | Week 1 | Week 2 | Week 3 | Week 4 | Not reached | Stayed through week 4 | Median of reached |",
+        "|---|---:|---:|---:|---:|---:|---:|---|",
         "| Evidence | "
         + " | ".join(str(count) for count in evidence_by_week)
-        + f" | {_not_reached(rows, 'evidence_week')} | {median_reached(evidence_weeks)} | {evidence_hits} |",
+        + f" | {_not_reached(rows, 'evidence_week')} | {_hits(rows, 'evidence_hit')} | {median_reached(evidence_weeks)} |",
         "| Keyword | "
         + " | ".join(str(count) for count in keyword_by_week)
-        + f" | {_not_reached(rows, 'keyword_week')} | {median_reached(keyword_weeks)} | {keyword_hits} |",
+        + f" | {_not_reached(rows, 'keyword_week')} | {_hits(rows, 'keyword_hit')} | {median_reached(keyword_weeks)} |",
         "",
         (
             "A first-match week is the first week the call matched the label. It is not a call that stayed. "
@@ -236,7 +234,7 @@ def render(rows: list[dict[str, Any]]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Pre-registered ranking A/B on the seeded cases.")
+    parser = argparse.ArgumentParser(description="Offline paired ranking comparison on the seeded cases.")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--write", action="store_true", help="Write the report.")
     group.add_argument("--check", action="store_true", help="Fail if the committed report differs.")

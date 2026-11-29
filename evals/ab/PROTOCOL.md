@@ -2,15 +2,11 @@
 
 This file is the protocol for a paired comparison of two ranking policies. It names the policies, the metrics, the holdout, the decision rule, and the power limit. The report is a later file.
 
-The arms are the evidence ranker and the keyword baseline. Both are code. Neither calls a paid model, and neither is a prompt.
+The arms are the evidence ranker and the keyword baseline. Both are code. Neither calls a paid model, and neither is a prompt. This is a protocol-first offline comparison, not a pre-registered experiment whose outcome was unknown.
 
 ## What was already known
 
-`FLOOR_TOP1 = 22` was already CI-enforced at `evals/run_eval.py:111-112`, so the evidence ranker's 22/22 on the full set was known before this run.
-
-The keyword week-0 count, 3/22, was already published in `evals/reports/2026-10-20.md`.
-
-18 of the 22 cases are files the evidence gates were tuned against. Only the 4 holdout files are out of sample.
+The evidence ranker's top-1 floor is pinned at 22/22 by the CI eval gate (`evals/run_eval.py:111` `GATE_N = 22`, `:112` `FLOOR_TOP1 = 22`). That floor has been enforced since commit `6198d56` (2026-11-28 22:06 -0800). The keyword ranker's week-0 cell, 3/22, was already published in `evals/reports/2026-10-20.md`. Eighteen of the 22 files are the seen set the evidence gates were tuned against. Only the four holdout files are out of sample for those gates. The protocol commit `12b8f15` is 07:15:46 UTC. The readout commit `0162ec8` is 07:21:14 UTC, about six minutes later, in the same pull request. The week-4 keyword count and the McNemar result were not in the earlier report. The evidence 22/22 was already a CI gate.
 
 ## Policies
 
@@ -38,7 +34,7 @@ The test is McNemar's exact test. Count the discordant files. `b` is evidence hi
 
 ## Secondary metric
 
-Time to a correct call, in story weeks. For each policy and file, it is the first week in 1, 2, 3, 4 whose top-1 matches the label. A file that never matches is not reached. The report gives the count at each week, the count not reached, and how many files were still correct at week 4. Among files that reached a correct call, the median is the middle week when the count is odd, and the two central weeks when the count is even and those weeks differ. No significance test is applied to this metric.
+Time to a correct call, in story weeks. For each policy and file, it is the first week in 1, 2, 3, 4 whose top-1 matches the label. A file that never matches is not reached. The report gives the count at each week, the count that stayed correct through week 4, and the count not reached. Among files that reached a correct call, the median is the middle week when the count is odd, and the two central weeks when the count is even and those weeks differ. No significance test is applied to this metric.
 
 A first-match week can be earlier than the week-4 call. The stayed-correct column is the week-4 hit count.
 
@@ -77,17 +73,15 @@ The number is agreement with designed labels. It is not a clinical effect, and i
 
 ## Ramp plan (not run)
 
-This comparison was not ramped onto the page. A later rollout would go in this order.
+This comparison is an offline readout on 22 seeded files. It is not a production ramp. If a later session ships an alternate policy on the page, the planned ramp is:
 
-1. Shadow. Score both policies and record the calls. The page still shows the evidence ranker.
-2. 10 percent of sessions on the candidate policy.
-3. 50 percent.
-4. 100 percent.
+1. Shadow. Score the alternate policy on every case and do not change the page's ranker.
+2. 10 percent of new practice cases, then 50 percent, then 100 percent, only if the guardrails hold.
+3. Guardrails. Holdout top-1 must stay at 4/4 for the shipped policy. Numeric fidelity and escalation must stay at 22/22 on the eval gate.
+4. Rollback trigger. Any drop in holdout top-1, or any eval-gate floor miss, returns the page to `rank_hypotheses` only.
 
-Guardrails at each step are holdout top-1, the escalation floor, and numeric fidelity.
+This ramp has not been run.
 
-Rollback trigger. Return every session to the evidence ranker if the candidate's holdout top-1 falls below the evidence ranker's holdout top-1 on the same four files, or if escalation or numeric fidelity falls below the pinned floor of 22/22.
+## Agent-version arms (deferred)
 
-## Deferred arms
-
-Prompt version 1 versus prompt version 2, or a local 7B model versus a 1.5B model, needs Ollama. Those arms cannot run in CI, so they are a follow-up. This comparison is only the evidence ranker versus the keyword baseline.
+Prompt version 1 versus prompt version 2, or a local 7B model versus a 1.5B model, needs Ollama or another local model. Those arms cannot run in this CI, so they are deferred. This readout compares the evidence ranker to the keyword baseline. Both are deterministic code. It is not an agent-version result and it is not a model comparison.
