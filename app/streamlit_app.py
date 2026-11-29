@@ -1181,7 +1181,13 @@ def _render_closeout_charts(view: dict, scenario: dict, week: int) -> None:
             "The page does not draw a weekly invalid-rate chart here."
         )
     with checkout(_SRC):
-        from invalid_agent.artifacts.controls import critical_path, downloads, schedule, swimlane_markdown
+        from invalid_agent.artifacts.controls import (
+            critical_path,
+            downloads,
+            schedule,
+            swimlane_markdown,
+            swimlane_mermaid,
+        )
         from invalid_agent.artifacts.gantt import gantt_figure
         from invalid_agent.nodes.planner import build_plan, build_risks
 
@@ -1190,7 +1196,11 @@ def _render_closeout_charts(view: dict, scenario: dict, week: int) -> None:
         "cause": str(view.get("cause") or "no_single_cause"),
         "level": str(view.get("level") or ""),
     }
-    plan = build_plan(scenario, top, story_week)
+    history = [
+        (cursor, build_plan(scenario, top, cursor), build_risks(top, cursor))
+        for cursor in range(0, story_week + 1)
+    ]
+    _cursor, plan, risks = history[-1]
     chain = ", ".join(critical_path(schedule(plan)))
     st.caption(
         "Each bar is one task on the investigation plan, across days. "
@@ -1206,7 +1216,9 @@ def _render_closeout_charts(view: dict, scenario: dict, week: int) -> None:
         "Owners by week sit next to those bars. R does the task. A is accountable. C was asked. I is told."
     )
     st.markdown(swimlane_markdown(plan, story_week))
-    for label, filename, mime, payload in downloads(plan, build_risks(top, story_week), story_week):
+    with st.expander("Mermaid source"):
+        st.code(swimlane_mermaid(plan, story_week), language="text")
+    for label, filename, mime, payload in downloads(plan, risks, story_week, history):
         st.download_button(
             label,
             data=payload,
@@ -1414,19 +1426,18 @@ def _scroll_to_week(week: int) -> None:
 
 def _render_week_gate(view: dict, scenario: dict, week: int) -> None:
     with checkout(_SRC):
-        from invalid_agent.artifacts.controls import go_no_go
-        from invalid_agent.nodes.planner import build_plan
+        from invalid_agent.artifacts.controls import burn_sentence, go_no_go, schedule
+        from invalid_agent.nodes.planner import build_plan, build_risks
 
     story_week = int(view.get("story_week") or week)
-    plan = build_plan(
-        scenario,
-        {
-            "cause": str(view.get("cause") or "no_single_cause"),
-            "level": str(view.get("level") or ""),
-        },
-        story_week,
-    )
-    st.caption(go_no_go(plan, story_week))
+    top = {
+        "cause": str(view.get("cause") or "no_single_cause"),
+        "level": str(view.get("level") or ""),
+    }
+    plan = build_plan(scenario, top, story_week)
+    risks = build_risks(top, story_week)
+    st.caption(go_no_go(plan, risks, story_week))
+    st.caption(burn_sentence(plan, schedule(plan), story_week))
 
 
 def _render_guided(rows: list[tuple[Path, dict, str]], rules_only: bool) -> None:

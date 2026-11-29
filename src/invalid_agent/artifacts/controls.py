@@ -1,10 +1,10 @@
 """Project controls read from one plan dict.
 
-A task's duration is its end date minus its start date, in days. The plan
-treats that end date as the day the next task may start, so the successor's
-early start is the predecessor's early finish. Slack is late start minus
-early start. A task is critical when slack is 0. One day is 8 hours in the
-task list and in the project file.
+A task's duration is its end date minus its start date, in days. A link also
+carries the plan's wait, task start minus predecessor end. The successor's
+early start is the predecessor's early finish plus that wait. Slack is late
+start minus early start. A task is critical when slack is 0. One day is 8
+hours. The hourly rates are synthetic planning numbers, not payroll.
 """
 
 from __future__ import annotations
@@ -12,15 +12,25 @@ from __future__ import annotations
 import csv
 import io
 import xml.etree.ElementTree as ET
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 from invalid_agent.artifacts.risk_register import render_risk_register
 from invalid_agent.ui.plain import cause_plain
 
 HOURS_PER_DAY = 8
+# MSPDI stores lag in tenths of a minute. One 8-hour day is 4800.
+TENTHS_PER_DAY = HOURS_PER_DAY * 60 * 10
 _NS = "http://schemas.microsoft.com/project"
 _ROLE_ORDER = "RACI"
+SYNTHETIC_HOURLY_USD = {
+    "QA": 80,
+    "PM": 95,
+    "R&D": 110,
+    "Manufacturing": 75,
+    "Customer Support": 55,
+    "Regulatory": 90,
+}
 
 
 def task_duration_days(task: dict[str, Any]) -> int:
@@ -41,9 +51,14 @@ def cpm(tasks: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         tid = str(task["id"])
         if tid in nodes:
             raise ValueError(f"duplicate task {tid}")
+        lags = {str(pred): int(days) for pred, days in (task.get("lag") or {}).items()}
+        for pred, lag_days in lags.items():
+            if lag_days < 0:
+                raise ValueError(f"{tid} has a negative wait after {pred}")
         nodes[tid] = {
             "duration": int(task["duration"]),
             "depends_on": tuple(str(pred) for pred in (task.get("depends_on") or [])),
+            "lag": lags,
         }
     for tid, node in nodes.items():
         for pred in node["depends_on"]:
@@ -72,7 +87,9 @@ def cpm(tasks: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     early_finish: dict[str, int] = {}
     for tid in order:
         preds = nodes[tid]["depends_on"]
-        start = 0 if not preds else max(early_finish[pred] for pred in preds)
+        start = 0 if not preds else max(
+            early_finish[pred] + int(nodes[tid]["lag"].get(pred, 0)) for pred in preds
+        )
         early_start[tid] = start
         early_finish[tid] = start + nodes[tid]["duration"]
     project_finish = max(early_finish.values()) if early_finish else 0
@@ -81,7 +98,9 @@ def cpm(tasks: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     late_finish: dict[str, int] = {}
     for tid in reversed(order):
         kids = successors[tid]
-        finish = project_finish if not kids else min(late_start[kid] for kid in kids)
+        finish = project_finish if not kids else min(
+            late_start[kid] - int(nodes[kid]["lag"].get(tid, 0)) for kid in kids
+        )
         late_finish[tid] = finish
         late_start[tid] = finish - nodes[tid]["duration"]
 
@@ -91,6 +110,7 @@ def cpm(tasks: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         schedule[tid] = {
             "duration": nodes[tid]["duration"],
             "depends_on": list(nodes[tid]["depends_on"]),
+            "lag": dict(nodes[tid]["lag"]),
             "early_start": early_start[tid],
             "early_finish": early_finish[tid],
             "late_start": late_start[tid],
@@ -101,15 +121,30 @@ def cpm(tasks: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return schedule
 
 
+def _plan_day(plan: dict[str, Any], iso_day: str) -> int:
+    origin = date.fromisoformat(str(plan["start"]))
+    return (date.fromisoformat(iso_day) - origin).days
+
+
 def schedule(plan: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    rows = [
-        {
-            "id": task["id"],
-            "duration": task_duration_days(task),
-            "depends_on": list(task.get("depends_on") or []),
+    """Forward and backward pass, with each link's wait taken from the plan dates."""
+    ends = {
+        str(task["id"]): _plan_day(plan, str(task["end"])) for task in plan["tasks"]
+    }
+    rows = []
+    for task in plan["tasks"]:
+        start_day = _plan_day(plan, str(task["start"]))
+        lags = {
+            str(pred): start_day - ends[str(pred)] for pred in (task.get("depends_on") or [])
         }
-        for task in plan["tasks"]
-    ]
+        rows.append(
+            {
+                "id": task["id"],
+                "duration": task_duration_days(task),
+                "depends_on": list(task.get("depends_on") or []),
+                "lag": lags,
+            }
+        )
     return cpm(rows)
 
 
@@ -141,11 +176,27 @@ def critical_path(sched: dict[str, dict[str, Any]]) -> list[str]:
     return path
 
 
-def go_no_go(plan: dict[str, Any], week: int) -> str:
-    ids = {str(task["id"]) for task in plan["tasks"]}
-    if int(week) >= 4 and "T10" in ids:
-        return "Go. The recommendation task is in this week."
-    return "No-go. The recommendation task is still ahead of this week."
+def go_no_go(plan: dict[str, Any], risks: list[dict[str, Any]], week: int) -> str:
+    """Proceed only when this week's own tasks and risks clear three checks."""
+    story_week = int(week)
+    overdue = [
+        str(task["id"])
+        for task in plan["tasks"]
+        if int(task["sim_week"]) < story_week and task.get("status") != "Done"
+    ]
+    if overdue:
+        return f"Hold. {overdue[0]} was due before this week and is not done."
+    rising = [str(risk["id"]) for risk in risks if str(risk.get("trend")) == "up"]
+    if rising:
+        return f"Hold. {rising[0]} is trending up."
+    underway = [
+        task
+        for task in plan["tasks"]
+        if int(task["sim_week"]) == story_week and task.get("status") in ("In Progress", "Done")
+    ]
+    if not underway:
+        return "Hold. No task is underway this week."
+    return "Proceed. Earlier tasks are done, and no risk is trending up."
 
 
 def charter_markdown(plan: dict[str, Any], week: int) -> str:
@@ -172,7 +223,62 @@ def charter_markdown(plan: dict[str, Any], week: int) -> str:
     return "\n".join(lines)
 
 
-def wbs_csv(plan: dict[str, Any], sched: dict[str, dict[str, Any]]) -> str:
+def _rate(owner: str) -> int:
+    try:
+        return int(SYNTHETIC_HOURLY_USD[owner])
+    except KeyError as exc:
+        raise ValueError(f"no synthetic rate for {owner}") from exc
+
+
+def _iso_day(plan: dict[str, Any], day_number: int) -> str:
+    origin = date.fromisoformat(str(plan["start"]))
+    return (origin + timedelta(days=int(day_number))).isoformat()
+
+
+def task_cost(task: dict[str, Any], sched: dict[str, dict[str, Any]]) -> int:
+    row = sched[str(task["id"])]
+    return int(row["duration"]) * HOURS_PER_DAY * _rate(str(task["owner"]))
+
+
+def burn(plan: dict[str, Any], sched: dict[str, dict[str, Any]], week: int) -> dict[str, Any]:
+    """Planned and earned value for tasks whose plan week is at or before this one.
+
+    Earned value counts a task only when it is Done. The synthetic spend counts
+    a task once it is Done or In Progress, at its planned cost. SPI is earned
+    over planned. CPI is earned over that spend.
+    """
+    story_week = int(week)
+    visible = [task for task in plan["tasks"] if int(task["sim_week"]) <= story_week]
+    planned = sum(task_cost(task, sched) for task in visible)
+    earned = sum(task_cost(task, sched) for task in visible if task.get("status") == "Done")
+    spent = sum(
+        task_cost(task, sched)
+        for task in visible
+        if task.get("status") in ("Done", "In Progress")
+    )
+    return {
+        "planned_value": planned,
+        "earned_value": earned,
+        "spent": spent,
+        "spi": (earned / planned) if planned else None,
+        "cpi": (earned / spent) if spent else None,
+    }
+
+
+def burn_sentence(plan: dict[str, Any], sched: dict[str, dict[str, Any]], week: int) -> str:
+    row = burn(plan, sched, week)
+    spi = "not computed" if row["spi"] is None else f"{row['spi']:.2f}"
+    cpi = "not computed" if row["cpi"] is None else f"{row['cpi']:.2f}"
+    return (
+        f"Synthetic rates. Planned value ${row['planned_value']}. "
+        f"Earned value ${row['earned_value']}. "
+        f"SPI {spi}. CPI {cpi}. "
+        "SPI is earned value divided by planned value. "
+        "CPI is earned value divided by the synthetic spend of started tasks."
+    )
+
+
+def wbs_csv(plan: dict[str, Any], sched: dict[str, dict[str, Any]], week: int) -> str:
     buffer = io.StringIO()
     writer = csv.writer(buffer)
     writer.writerow(
@@ -186,6 +292,9 @@ def wbs_csv(plan: dict[str, Any], sched: dict[str, dict[str, Any]]) -> str:
             "end",
             "duration_days",
             "effort_hours",
+            "hourly_rate_usd",
+            "planned_usd",
+            "earned_usd",
             "depends_on",
             "early_start",
             "early_finish",
@@ -195,9 +304,12 @@ def wbs_csv(plan: dict[str, Any], sched: dict[str, dict[str, Any]]) -> str:
             "critical",
         ]
     )
+    story_week = int(week)
     for task in plan["tasks"]:
         tid = str(task["id"])
         row = sched[tid]
+        cost = task_cost(task, sched)
+        earned = cost if task.get("status") == "Done" and int(task["sim_week"]) <= story_week else 0
         writer.writerow(
             [
                 tid,
@@ -209,11 +321,14 @@ def wbs_csv(plan: dict[str, Any], sched: dict[str, dict[str, Any]]) -> str:
                 task["end"],
                 row["duration"],
                 row["duration"] * HOURS_PER_DAY,
+                _rate(str(task["owner"])),
+                cost,
+                earned,
                 ";".join(row["depends_on"]),
-                row["early_start"],
-                row["early_finish"],
-                row["late_start"],
-                row["late_finish"],
+                _iso_day(plan, row["early_start"]),
+                _iso_day(plan, row["early_finish"]),
+                _iso_day(plan, row["late_start"]),
+                _iso_day(plan, row["late_finish"]),
                 row["slack"],
                 "yes" if row["critical"] else "no",
             ]
@@ -239,12 +354,12 @@ def raid_markdown(plan: dict[str, Any], risks: list[dict[str, Any]], week: int) 
         "## Issues",
         "",
     ]
-    issues = [task for task in plan["tasks"] if task.get("status") == "In Progress"]
+    issues = [risk for risk in risks if str(risk.get("trend")) in ("up", "new")]
     if not issues:
-        lines.append("No task is in progress.")
+        lines.append("No risk is new or trending up.")
     else:
-        for task in issues:
-            lines.append(f"{task['id']} is in progress. Owner: {task['owner']}.")
+        for risk in issues:
+            lines.append(f"{risk['id']} is {risk['trend']}.")
     lines.extend(["", "## Dependencies", ""])
     for task in plan["tasks"]:
         for pred in task.get("depends_on") or []:
@@ -253,25 +368,47 @@ def raid_markdown(plan: dict[str, Any], risks: list[dict[str, Any]], week: int) 
     return "\n".join(lines)
 
 
-def change_log_markdown(plan: dict[str, Any], week: int) -> str:
-    ids = {str(task["id"]) for task in plan["tasks"]}
-    story_week = int(week)
+def change_log_markdown(
+    history: list[tuple[int, dict[str, Any], list[dict[str, Any]]]],
+) -> str:
+    """One line per week in the history. New ids are the set difference."""
+    if not history:
+        return "# Change control\n\nNo plan is in hand.\n"
     lines = [
         "# Change control",
         "",
         "Simulation. Synthetic data. Not for clinical use.",
         "",
-        f"As of story week {story_week}.",
+        f"As of story week {int(history[-1][0])}.",
         "",
-        "Week 0. Baseline. Tasks T1 through T10.",
     ]
-    if story_week >= 2 and "T11" in ids:
-        lines.append("Week 2. Added T11 and risk R4. Plan version 2.")
-    if story_week >= 3 and "T12" in ids:
-        lines.append("Week 3. Added T12 and risks R5 and R6.")
-    if story_week >= 4 and "T10" in ids:
-        lines.append("Week 4. No new task. The recommendation task is due.")
-    lines.extend(["", go_no_go(plan, story_week), ""])
+    seen_tasks: set[str] = set()
+    seen_risks: set[str] = set()
+    previous_version: object = None
+    for story_week, plan, risks in history:
+        task_ids = [str(task["id"]) for task in plan["tasks"]]
+        risk_ids = [str(risk["id"]) for risk in risks]
+        new_tasks = [task_id for task_id in task_ids if task_id not in seen_tasks]
+        new_risks = [risk_id for risk_id in risk_ids if risk_id not in seen_risks]
+        version = plan.get("version")
+        if not seen_tasks:
+            lines.append(f"Week {int(story_week)}. Baseline. Tasks {', '.join(task_ids)}.")
+        else:
+            parts: list[str] = []
+            if new_tasks:
+                parts.append("added " + ", ".join(new_tasks))
+            if new_risks:
+                parts.append("added " + ", ".join(new_risks))
+            if version != previous_version:
+                parts.append(f"plan version {version}")
+            if not parts:
+                parts.append("no new task or risk")
+            lines.append(f"Week {int(story_week)}. " + ". ".join(parts) + ".")
+        seen_tasks.update(task_ids)
+        seen_risks.update(risk_ids)
+        previous_version = version
+    story_week, plan, risks = history[-1]
+    lines.extend(["", go_no_go(plan, risks, story_week), ""])
     return "\n".join(lines)
 
 
@@ -300,6 +437,7 @@ def mspdi_xml(plan: dict[str, Any], sched: dict[str, dict[str, Any]]) -> str:
     el(project, "StartDate", f"{plan.get('start')}T08:00:00")
     ends = [str(task["end"]) for task in plan["tasks"]]
     el(project, "FinishDate", f"{max(ends) if ends else plan.get('start')}T08:00:00")
+    _add_calendar(project, el)
 
     tasks_node = el(project, "Tasks")
     summary = el(tasks_node, "Task")
@@ -331,6 +469,8 @@ def mspdi_xml(plan: dict[str, Any], sched: dict[str, dict[str, Any]]) -> str:
             link = el(node, "PredecessorLink")
             el(link, "PredecessorUID", str(_uid(str(pred))))
             el(link, "Type", "1")
+            el(link, "LinkLag", str(int(row["lag"].get(pred, 0)) * TENTHS_PER_DAY))
+            el(link, "LagFormat", "7")
 
     resources = el(project, "Resources")
     unassigned = el(resources, "Resource")
@@ -351,6 +491,24 @@ def mspdi_xml(plan: dict[str, Any], sched: dict[str, dict[str, Any]]) -> str:
         el(assignment, "TaskUID", str(_uid(str(task["id"]))))
         el(assignment, "ResourceUID", str(owner_uid[str(task["owner"])]))
     return ET.tostring(project, encoding="unicode", xml_declaration=True)
+
+
+def _add_calendar(project: ET.Element, el) -> None:
+    """Seven working days, 08:00 to 16:00, on calendar UID 1."""
+    calendars = el(project, "Calendars")
+    calendar = el(calendars, "Calendar")
+    el(calendar, "UID", "1")
+    el(calendar, "Name", "Seven day")
+    el(calendar, "IsBaseCalendar", "1")
+    weekdays = el(calendar, "WeekDays")
+    for day_type in range(1, 8):
+        day = el(weekdays, "WeekDay")
+        el(day, "DayType", str(day_type))
+        el(day, "DayWorking", "1")
+        times = el(day, "WorkingTimes")
+        slot = el(times, "WorkingTime")
+        el(slot, "FromTime", "08:00:00")
+        el(slot, "ToTime", "16:00:00")
 
 
 def raci(plan: dict[str, Any], week: int) -> dict[int, dict[str, str]]:
@@ -399,27 +557,34 @@ def swimlane_markdown(plan: dict[str, Any], week: int) -> str:
         "| " + owner + " | " + " | ".join(grid[slot][owner] for slot in weeks) + " |"
         for owner in owners
     ]
+    return "\n".join([header, rule, *rows, ""])
+
+
+def swimlane_mermaid(plan: dict[str, Any], week: int) -> str:
+    grid = raci(plan, week)
+    if not grid:
+        return "flowchart TB\n  empty[No tasks]\n"
     lines = ["flowchart TB"]
     for slot, roles in grid.items():
         lines.append(f"  subgraph W{slot}[Week {slot}]")
         for owner, role in roles.items():
             lines.append(f'    {_slug(owner)}_W{slot}["{owner} {role}"]')
         lines.append("  end")
-    mermaid = "\n".join(lines)
-    return "\n".join([header, rule, *rows, "", "```mermaid", mermaid, "```", ""])
+    return "\n".join(lines) + "\n"
 
 
 def downloads(
     plan: dict[str, Any],
     risks: list[dict[str, Any]],
     week: int,
+    history: list[tuple[int, dict[str, Any], list[dict[str, Any]]]],
 ) -> list[tuple[str, str, str, bytes]]:
     sched = schedule(plan)
     rows = [
         ("Download the charter", "charter.md", "text/markdown", charter_markdown(plan, week)),
-        ("Download the task list", "wbs.csv", "text/csv", wbs_csv(plan, sched)),
+        ("Download the task list", "wbs.csv", "text/csv", wbs_csv(plan, sched, week)),
         ("Download the risk log", "raid.md", "text/markdown", raid_markdown(plan, risks, week)),
-        ("Download the change log", "change_log.md", "text/markdown", change_log_markdown(plan, week)),
+        ("Download the change log", "change_log.md", "text/markdown", change_log_markdown(history)),
         ("Download the project file", "plan.xml", "application/xml", mspdi_xml(plan, sched)),
     ]
     return [(label, name, mime, text.encode("utf-8")) for label, name, mime, text in rows]
