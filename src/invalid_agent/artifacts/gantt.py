@@ -44,8 +44,8 @@ def _frame(plan: dict) -> pd.DataFrame:
     return frame
 
 
-def write_gantt(plan: dict, html_path: Path, png_path: Path) -> None:
-    html_path.parent.mkdir(parents=True, exist_ok=True)
+def gantt_figure(plan: dict):
+    """Plotly timeline of the investigation plan. The same figure is written to HTML."""
     frame = _frame(plan)
     title = "Investigation plan — simulation, not for clinical use"
     figure = px.timeline(
@@ -59,8 +59,14 @@ def write_gantt(plan: dict, html_path: Path, png_path: Path) -> None:
     )
     figure.update_yaxes(autorange="reversed")
     figure.update_layout(margin={"l": 20, "r": 20, "t": 60, "b": 20}, height=max(360, 36 * len(frame)))
+    return figure
+
+
+def write_gantt(plan: dict, html_path: Path, png_path: Path) -> None:
+    html_path.parent.mkdir(parents=True, exist_ok=True)
+    figure = gantt_figure(plan)
     figure.write_html(str(html_path), include_plotlyjs="cdn")
-    _write_png(frame, png_path, title)
+    _write_png(_frame(plan), png_path, str(figure.layout.title.text))
 
 
 def _write_png(frame: pd.DataFrame, path: Path, title: str) -> None:
