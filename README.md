@@ -214,6 +214,10 @@ Failure notes that have to travel with the 22/22 cell:
 
 Built Plotly charts on the close-out (a weekly rate chart with rule-1 points marked, a before/after series, and a Pareto of invalid codes) and a Gantt of the investigation plan. The numbers are computed in code. The weekly rate chart is the practice file. The public MAUDE close-out does not draw an invalid-rate chart.
 
+## Quality cost
+
+The week-4 close-out and one exec-deck slide price a quality-cost case on the practice file. Prevention is $2 on each run. Appraisal is $4 on each run. Internal failure uses the file's planning cost on each invalid inside the promised count. External failure is $250 on each invalid in the spike above that count. Stopping the leading group is $40 on each run in that group. The dollars are synthetic planning costs. They are not an invoice and not a company valuation. The recommendation still comes from the counts. A file of problem reports does not get those dollars.
+
 ## Limits
 
 - Synthetic scenarios (`scenarios/*.yaml`) are the CI fallback. The public cases (`cases/openfda_ooi.yaml`, `cases/openfda_jje.yaml`) read hosted MAUDE rows and do not fall back to synthetic rows when the database is missing.
