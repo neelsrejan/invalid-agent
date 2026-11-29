@@ -67,3 +67,6 @@ def test_ooi_deck_says_share_of_reports(tmp_path):
     assert "per invalid" not in text
     assert "reported_manufacturer" not in text
     assert "the company that made the device" in text
+    assert "does not price a quality cost" in text
+    assert "synthetic planning costs" not in text
+    assert "company valuation" not in text

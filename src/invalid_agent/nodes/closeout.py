@@ -13,6 +13,7 @@ from typing import Any
 from invalid_agent.artifacts.deck import write_deck
 from invalid_agent.case.state import CaseState
 from invalid_agent.guards.numeric_fidelity import check_narrative
+from invalid_agent.metrics.coq import quality_cost
 from invalid_agent.metrics.effectiveness import projection_summary
 from invalid_agent.data.frame import load_frame
 
@@ -36,6 +37,15 @@ def build_closeout_facts(state: CaseState) -> dict[str, Any]:
     cause = str(top.get("cause") or "no_single_cause")
     level = str(top.get("level") or "none")
     single = cause != "no_single_cause" and bool(summary["applied"])
+    held_runs = int(top.get("n") or 0) if single else 0
+    quality = quality_cost(
+        runs=int(before["n"]),
+        invalids=invalids,
+        spec_rate=spec,
+        held_runs=held_runs,
+        internal_per_invalid_usd=unit,
+        priced=estimable,
+    )
     if single:
         recommendation = (
             f"Contain {level}. Do not extend the field action to every stratum "
@@ -75,6 +85,8 @@ def build_closeout_facts(state: CaseState) -> dict[str, Any]:
         "n": int(before["n"]),
         "unit": unit,
         "cost": invalids * unit,
+        "quality": quality.as_dict(),
+        "quality_lines": list(quality.lines),
         "evidence_ids": list(top.get("evidence_ids") or ["metric:overall:rate"]),
         "confidence_pct": round(float(before.get("confidence", 0.95)) * 100.0, 0),
         "label": summary["label"],
@@ -90,13 +102,20 @@ def build_closeout_facts(state: CaseState) -> dict[str, Any]:
 
 def render_closeout(facts: dict[str, Any]) -> str:
     evidence = ", ".join(facts["evidence_ids"])
-    option_contain = (
-        f"Option A. Contain {facts['level']}. Invalids on this file: {facts['k']} of {facts['n']}. "
-        f"Cost at ${facts['unit']} each: ${facts['cost']}. "
-        "Risk: a second stratum that also cleared the bar would stay in the field."
-        if facts["single"]
-        else "Option A. Do not contain a stratum. No leading stratum cleared the evidence bar."
-    )
+    if facts.get("spec_estimable") is False:
+        option_contain = (
+            f"Option A. Watch {facts['level']}. This file counts problem reports."
+            if facts["single"]
+            else "Option A. Do not single out one group. No leading group stood out."
+        )
+    else:
+        option_contain = (
+            f"Option A. Contain {facts['level']}. Invalids on this file: {facts['k']} of {facts['n']}. "
+            f"Cost at ${facts['unit']} each: ${facts['cost']}. "
+            "Risk: a second stratum that also cleared the bar would stay in the field."
+            if facts["single"]
+            else "Option A. Do not contain a stratum. No leading stratum cleared the evidence bar."
+        )
     return "\n".join(
         [
             "# Week-4 close-out",
@@ -127,6 +146,10 @@ def render_closeout(facts: dict[str, Any]) -> str:
                 )
                 + f"Projected rate {facts['after_pct']:.2f}%."
             ),
+            "",
+            "## Quality cost",
+            "",
+            "\n".join(str(line) for line in (facts.get("quality_lines") or [])),
             "",
             "## D7 Prevention",
             "",

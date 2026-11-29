@@ -6,4 +6,8 @@ Copied from `evals/reports/2026-10-20.md`. n = 22 synthetic scenarios, 4 held ou
 - Scored 22 seeded scenarios offline (4 held out, gates not refit). The evidence ranker matched the designed call on 22/22, including 3 red herrings and 1 lot bump that correctly stayed `no_single_cause`. A ranker that only read the week-0 note matched 3/22.
 - On 4 of the drift scenarios a second stratum, a reagent lot, also cleared the evidence bar. Top-1 stayed on the instrument. That second call is part of the result, not a footnote to drop.
 - Week-0 graph checks on the same 22 scenarios: numeric fidelity 22/22, 5 Whys citations 22/22, escalation matched the spec comparison 22/22. Mean latency 0.55 seconds on the deterministic backend.
+
+The bullets under this line were written after the 2026-10-20 report. They describe the page. They are not rows in that report.
+
 - Built Plotly charts on the close-out (a weekly rate chart with rule-1 points marked, a before/after series, and a Pareto of invalid codes) and a Gantt of the investigation plan. The numbers are computed in code. The weekly rate chart is the practice file. The public MAUDE close-out does not draw an invalid-rate chart.
+- Added a quality-cost case on the week-4 close-out and as a slide in the exec deck. Prevention, appraisal, internal failure, and external failure are synthetic unit costs times counts from the practice file. The slide compares the invalid spike with the cost of stopping the leading group. The dollars are planning assumptions. They are not an invoice and not a valuation. A file of problem reports does not get those dollars.

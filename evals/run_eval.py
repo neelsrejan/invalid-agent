@@ -112,6 +112,8 @@ GATE_N = 22
 FLOOR_TOP1 = 22
 FLOOR_TOP3 = 22
 FLOOR_FIDELITY = 22
+FLOOR_CITATIONS = 22
+FLOOR_ESCALATION = 22
 
 
 def cause_failure_mode(row: dict[str, Any]) -> str:
@@ -137,10 +139,18 @@ def floor_gaps(rows: list[dict[str, Any]], graph_rows: list[dict[str, Any]]) -> 
         gaps.append(f"top-3 {top3}/{n} is below the floor {FLOOR_TOP3}/{GATE_N}")
     if len(graph_rows) != n or n == 0:
         gaps.append("numeric fidelity was not scored on every scenario")
+        gaps.append("citations were not scored on every scenario")
+        gaps.append("escalation was not scored on every scenario")
     else:
         fidelity = sum(1 for row in graph_rows if row.get("fidelity_ok"))
+        citations = sum(1 for row in graph_rows if row.get("citations_ok"))
+        escalation = sum(1 for row in graph_rows if row.get("escalate_ok"))
         if n == GATE_N and fidelity < FLOOR_FIDELITY:
             gaps.append(f"numeric fidelity {fidelity}/{n} is below the floor {FLOOR_FIDELITY}/{GATE_N}")
+        if n == GATE_N and citations < FLOOR_CITATIONS:
+            gaps.append(f"citations {citations}/{n} is below the floor {FLOOR_CITATIONS}/{GATE_N}")
+        if n == GATE_N and escalation < FLOOR_ESCALATION:
+            gaps.append(f"escalation {escalation}/{n} is below the floor {FLOOR_ESCALATION}/{GATE_N}")
     return gaps
 
 
@@ -303,7 +313,8 @@ def render_report(
                 "",
                 "Floors were pinned from the deterministic run on 2026-11-29. "
                 f"n = {GATE_N}. Top-1 floor {FLOOR_TOP1}. Top-3 floor {FLOOR_TOP3}. "
-                f"Numeric fidelity floor {FLOOR_FIDELITY}.",
+                f"Numeric fidelity floor {FLOOR_FIDELITY}. "
+                f"Citation floor {FLOOR_CITATIONS}. Escalation floor {FLOOR_ESCALATION}.",
                 "A later run fails when a count drops below its floor.",
                 "The count is agreement with the designed labels in `scenarios/`. "
                 "It is not a clinical accuracy claim.",
@@ -318,6 +329,18 @@ def render_report(
     return "\n".join(lines)
 
 
+def report_path(out: str, *, smoke: bool, gate: bool, today: date | None = None) -> Path:
+    """Where the report is written. ``--gate`` stays out of ``evals/reports/``."""
+    if out:
+        return Path(out)
+    if gate:
+        return _ROOT / "out" / "eval_gate.md"
+    if smoke:
+        return _ROOT / "out" / "eval_smoke.md"
+    stamp = (today or date.today()).isoformat()
+    return _ROOT / "evals" / "reports" / f"{stamp}.md"
+
+
 def main(argv: list[str] | None = None) -> int:
     from invalid_agent.config import load_dotenv
 
@@ -328,14 +351,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--smoke", action="store_true", help="Write under out/ and exit 1 on an evidence or fidelity miss.")
     parser.add_argument("--gate", action="store_true", help="Score all 22 scenarios and exit 1 below the pinned floors.")
     parser.add_argument("--skip-graph", action="store_true", help="Rank only. Used by unit tests.")
-    parser.add_argument("--out", default="", help="Report path. Default: evals/reports/<date>.md or out/eval_smoke.md.")
+    parser.add_argument(
+        "--out",
+        default="",
+        help="Report path. Default: evals/reports/<date>.md, out/eval_smoke.md, or out/eval_gate.md.",
+    )
     args = parser.parse_args(argv)
 
     if args.gate and args.limit:
         print("--gate scores the full set. Drop --limit.", file=sys.stderr)
         return 1
     if args.gate and args.skip_graph:
-        print("--gate scores numeric fidelity. Drop --skip-graph.", file=sys.stderr)
+        print("--gate scores numeric fidelity, citations, and escalation. Drop --skip-graph.", file=sys.stderr)
         return 1
     paths = scenario_paths()
     if args.limit:
@@ -350,12 +377,7 @@ def main(argv: list[str] | None = None) -> int:
             graph_rows.append(checked)
             row.update(checked)
     report = render_report(rows, graph_rows, args.backend, gate=args.gate)
-    if args.out:
-        destination = Path(args.out)
-    elif args.smoke:
-        destination = _ROOT / "out" / "eval_smoke.md"
-    else:
-        destination = _ROOT / "evals" / "reports" / f"{date.today().isoformat()}.md"
+    destination = report_path(args.out, smoke=args.smoke, gate=args.gate)
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(report, encoding="utf-8")
     print(report)

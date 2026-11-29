@@ -299,6 +299,9 @@ def test_practice_closeout_draws_the_rate_chart_and_the_plan(monkeypatch):
     assert "high line is the center plus 3 times that spread" in visible
     assert "rule-1 point" in visible
     assert "not a clinical result" in visible
+    assert "synthetic planning costs" in visible
+    assert "not a company valuation" in visible
+    assert "The recommendation still comes from the counts." in visible
     assert "what-if on this same file" in visible
     assert "Each bar is one task on the investigation plan" in visible
     assert "not a clinical timeline" in visible
@@ -343,6 +346,8 @@ def test_public_closeout_does_not_draw_an_invalid_rate_chart(monkeypatch):
     assert not app.exception, app.exception
     visible = _visible(app)
     assert "does not draw a weekly invalid-rate chart" in visible
+    assert "does not price a quality cost" in visible
+    assert "synthetic planning costs" not in visible
     assert "Weekly rate chart on this practice file" not in visible
     assert "Each bar is one task on the investigation plan" in visible
     specs = _plotly_specs(app)

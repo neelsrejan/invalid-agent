@@ -242,7 +242,7 @@ def _page_chrome(banner: str) -> None:
     )
 
 
-_VIEW_SCHEMA = 3
+_VIEW_SCHEMA = 4
 
 
 @st.cache_data(show_spinner=False)
@@ -1042,7 +1042,7 @@ def _render_talk(view: dict, beat_id: str, week: int, rules_only: bool) -> None:
 def _offer_deck(view: dict, scenario: dict) -> None:
     if int(view["story_week"]) < 4:
         return
-    st.caption("The seven-slide deck is exec_deck.pptx. It uses the same numbers as this wrap-up.")
+    st.caption("The eight-slide deck is exec_deck.pptx. It uses the same numbers as this wrap-up.")
     if st.button("Prepare the slide file", key="prepare-deck"):
         payload = _deck_bytes(view, scenario)
         st.session_state.deck_bytes = payload
@@ -1085,6 +1085,8 @@ def _deck_bytes(view: dict, scenario: dict) -> bytes | None:
         "single": bool(view.get("single")),
         "cost": int(view.get("cost") or 0),
         "unit": int(view.get("unit") or 0),
+        "held_runs": int(view.get("held_runs") or 0),
+        "quality_lines": list(view.get("quality_lines") or []),
         "d7": str(view.get("decision") or ""),
         "chart": view.get("chart"),
     }
@@ -1333,6 +1335,8 @@ def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
         "Note: each close-out is simulated and was not sent. "
         "The projected share is what remains after the cause set is removed."
     )
+    for line in view.get("quality_lines") or []:
+        st.markdown(_say(str(line)))
     _render_closeout_charts(view, scenario, week)
     for row in facts.get("closeouts") or []:
         st.markdown(_say(row["statement"]))

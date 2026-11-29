@@ -1,4 +1,4 @@
-"""Seven-slide exec deck. Navy and teal. No model writes the numbers."""
+"""Eight-slide exec deck. Navy and teal. No model writes the numbers."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from pptx.dml.color import RGBColor
 from pptx.enum.text import PP_ALIGN
 from pptx.util import Inches, Pt
 
+from invalid_agent.metrics.coq import quality_cost
 from invalid_agent.ui.plain import cause_plain, format_percent
 
 NAVY = RGBColor(0x0B, 0x3A, 0x5B)
@@ -89,6 +90,21 @@ def _chart_png(facts: dict[str, Any], path: Path) -> Path | None:
     figure.savefig(path)
     plt.close(figure)
     return path
+
+
+def _quality_lines(facts: dict[str, Any]) -> list[str]:
+    stored = facts.get("quality_lines") or []
+    if stored:
+        return [str(line) for line in stored]
+    quality = quality_cost(
+        runs=int(facts.get("n") or 0),
+        invalids=int(facts.get("k") or 0),
+        spec_rate=float(facts.get("spec_pct") or 0.0) / 100.0,
+        held_runs=int(facts.get("held_runs") or 0),
+        internal_per_invalid_usd=int(facts.get("unit") or 85),
+        priced=not _reports_only(facts),
+    )
+    return list(quality.lines)
 
 
 def write_deck(path: Path, facts: dict[str, Any]) -> Path:
@@ -171,6 +187,18 @@ def write_deck(path: Path, facts: dict[str, Any]) -> Path:
         Inches(3.5),
         impact_text,
         size=24,
+    )
+
+    quality = _blank(prs)
+    _box(quality, Inches(0.5), Inches(0.4), Inches(12), Inches(0.6), "Quality cost", size=28, color=NAVY, bold=True)
+    _box(
+        quality,
+        Inches(0.5),
+        Inches(1.2),
+        Inches(12),
+        Inches(5.6),
+        "\n".join(_quality_lines(facts)),
+        size=16,
     )
 
     cause = _blank(prs)

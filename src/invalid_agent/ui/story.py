@@ -12,6 +12,7 @@ from typing import Any
 
 import pandas as pd
 
+from invalid_agent.metrics.coq import quality_cost
 from invalid_agent.metrics.effectiveness import projection_summary
 from invalid_agent.metrics.hypotheses import rank_hypotheses, with_bands
 from invalid_agent.metrics.pareto import pareto
@@ -116,6 +117,21 @@ def build_week_view(scenario: dict[str, Any], frame: pd.DataFrame, story_week: i
     decision = _decision(week, level, single, previous)
     unit = int(scenario.get("cost_per_invalid_usd", 85))
     cost = int(overall["k"]) * unit
+    if week >= 4:
+        held_runs = int(top.get("n") or 0) if single else 0
+        quality_lines = list(
+            quality_cost(
+                runs=int(overall["n"]),
+                invalids=int(overall["k"]),
+                spec_rate=spec,
+                held_runs=held_runs,
+                internal_per_invalid_usd=unit,
+                priced=estimable,
+            ).lines
+        )
+    else:
+        held_runs = 0
+        quality_lines = []
     arrivals_text = _arrivals(scenario, week)
     complaint = with_gloss(str(scenario.get("complaint") or "").strip())
     device_line = _device_line(scenario)
@@ -189,6 +205,8 @@ def build_week_view(scenario: dict[str, Any], frame: pd.DataFrame, story_week: i
         "notes": notes,
         "cost": cost,
         "unit": unit,
+        "held_runs": held_runs,
+        "quality_lines": quality_lines,
         "window_sentence": (
             "The whole file is in hand."
             if whole
