@@ -204,6 +204,7 @@ EPIC_SUMMARY = "Manufacturer complaint tickets (independent review)"
 COMPLAINT_LABEL = "manufacturer-complaint"
 CREATE_LIMIT = 25
 DAILY_CREATE_LIMIT = 25
+_STATUS_RANK = {"to do": 0, "in progress": 1, "done": 2}
 
 _FIELD_MAPS: dict[str, dict[str, str]] = {}
 _RELATES: dict[str, str] = {}
@@ -333,7 +334,11 @@ class TicketBoard:
         status = ""
         if isinstance(current, dict):
             status = str(((current.get("fields") or {}).get("status") or {}).get("name") or "")
-        if status.casefold() == status_name.casefold():
+        have = status.casefold()
+        want = status_name.casefold()
+        if have in _STATUS_RANK and want in _STATUS_RANK and _STATUS_RANK[have] > _STATUS_RANK[want]:
+            return {"ok": True, "action": "skipped", "key": key}
+        if have == want:
             return {"ok": True, "action": "already", "key": key}
         listed = self._transport.request("GET", f"/rest/api/3/issue/{key}/transitions", None)
         options = (listed.get("transitions") if isinstance(listed, dict) else None) or []

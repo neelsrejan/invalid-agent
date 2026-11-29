@@ -38,6 +38,6 @@ Snapshots under `academy/snapshots/` and MP4s under `academy/build/` stay out of
 
 Settings → Pages → Deploy from a branch → `gh-pages` → folder `/`. Do not change that source. `academy/scripts/publish_pages.sh --push` replaces the site and the videos on `gh-pages`.
 
-The dashboard link is `streamlitUrl` in `academy/site/js/site-config.js` (`https://invalid-agent-lwycv4pt4vd4emwhuiqde3.streamlit.app/`). Jira points at `https://neelsrejan.atlassian.net/jira/projects` (project key `INV`).
+The dashboard link is `streamlitUrl` in `academy/site/js/site-config.js` (`https://invalid-agent-lwycv4pt4vd4emwhuiqde3.streamlit.app/`). Jira points at `https://neelsrejan.atlassian.net/jira/projects` (project key `INV`). The architecture page also links the discovery notes in `docs/discovery/` and the decision records in `docs/adr/`. Those interviews are planned and have not been conducted.
 
 `academy/content/bank.py` is the authoring copy. The build shuffles the four choices and writes a salted SHA-256 of the published letter. That hash is a self-study speed bump, not protection. The prose quizzes in `docs/sessions/` are a different set.

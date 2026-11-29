@@ -176,3 +176,13 @@ None. This is a local simulation. The eval report is the only scorecard.
 2. Sign in to Streamlit Community Cloud with GitHub and pick `streamlit_app.py`. Secrets are listed in the README owner checklist (Neon read-only URL, Groq, Jira). The page does not call openFDA.
 3. Install Ollama and pull `llama3.1:8b` for the laptop path. For a smaller local tag, set `LLM_MODEL=llama3.2:1b`. The hosted narrator is Groq `openai/gpt-oss-20b`, not Ollama.
 4. Sanity-check the root-cause list and the weekly injections against his QC experience before he quotes the eval numbers.
+
+## 15. Close-out
+
+The v1 roadmap, the permission rules, and the iteration log are separate so this file stays the original spec.
+
+- `docs/prd/ROADMAP.md` is now, next, and later. Now is what pull requests 20 through 28 shipped.
+- `docs/prd/PERMISSIONS.md` is who can read the page and who can write to Jira.
+- `docs/prd/ITERATION_LOG.md` is what each of those pull requests changed, with the merge date from git.
+- `docs/discovery/` is the opportunity tree, the interview protocol, the usability-test plan, and the log. Every interview and test there is planned. None has been conducted.
+- `docs/adr/` records the decisions. ADR 0001 through 0003 were already accepted. ADR 0004 through 0009 cover the case graph, the numeric guard, the host, the marts, Jira writes, and the ranking comparison.

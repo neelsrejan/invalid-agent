@@ -969,7 +969,7 @@ def _render_jira_activity() -> None:
                     "Ticket status from Jira. " + ", ".join(f"{task_id} is {name}" for task_id, name in shown.items())
                 )
         if st.session_state.get("jira_plan_keys") and st.button("Refresh from Jira", key="jira-refresh-status"):
-            _refresh_plan_status(force=False)
+            _refresh_plan_status(force=True)
             st.rerun()
         st.subheader("Jira activity")
         rows = list(st.session_state.get("jira_activity") or [])
@@ -1667,4 +1667,5 @@ def main() -> None:
         note_imports()
 
 
-main()
+if __name__ == "__main__":
+    main()

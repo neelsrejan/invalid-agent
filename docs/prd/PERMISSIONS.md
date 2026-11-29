@@ -1,0 +1,32 @@
+# API and permissions
+
+This is the rule the guided page enforces. It is not a Jira permission scheme exported from the live site. The live scheme was not read.
+
+## Visitors
+
+A public reader can open the guided case, the charts, the plan downloads, and the burndown. They cannot file, comment, transition, or sync.
+
+The three Jira secrets alone do not show write buttons. The caption says the public demo is read-only. The investigation graph uses the read-only client and does not file these tickets. See `_jira_write_allowed` in `app/streamlit_app.py` and `make_client` in `src/invalid_agent/integrations/jira.py`.
+
+## Owner
+
+Writes need `JIRA_SITE` (or `JIRA_BASE_URL`), `JIRA_EMAIL`, `JIRA_API_TOKEN`, and `JIRA_OWNER_PASSCODE`. The passcode is compared with SHA-256 and `hmac.compare_digest` in `owner_passcode_matches`. The owner types it once per session. The comparison does not log the token or the passcode.
+
+The API token is an Atlassian token for that user. This app does not request an OAuth scope list. Whatever that user can do in Jira, the token can do. The app then refuses to call Jira until the passcode matches.
+
+## What a write may do
+
+After unlock, an explicit button may create, comment, transition, set points, and assign a sprint. Nothing is posted on page load.
+
+Caps, both 25, in `CREATE_LIMIT` and `DAILY_CREATE_LIMIT`:
+
+- Session cap: creates in this Streamlit session, including a new epic and a new sprint.
+- Daily cap: `manufacturer-complaint` issues created in the last day, counted with JQL. Reuse does not count.
+
+A repeat click looks for `[inv-sync:<ticket>:<step>]` and does not comment or transition again. A plan task that is already Done is not moved back to In Progress.
+
+Status is read only after a plan sync or when the owner clicks Refresh from Jira. A rerun with no click does not GET status.
+
+## What stays unread
+
+Switching cases clears the plan keys and the cached statuses. A visitor never sees another case's ticket status from that cache.
