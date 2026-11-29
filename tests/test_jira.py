@@ -47,7 +47,7 @@ class _BrokenTransport:
 
 
 def test_dry_run_is_idempotent_and_offline(tmp_path, monkeypatch):
-    for key in ("JIRA_BASE_URL", "JIRA_URL", "JIRA_EMAIL", "JIRA_API_TOKEN", "JIRA_TOKEN"):
+    for key in ("JIRA_BASE_URL", "JIRA_SITE", "JIRA_URL", "JIRA_EMAIL", "JIRA_API_TOKEN", "JIRA_TOKEN"):
         monkeypatch.delenv(key, raising=False)
     path = tmp_path / "jira_issues.json"
     settings = load_settings()

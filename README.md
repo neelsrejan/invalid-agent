@@ -68,6 +68,28 @@ flowchart LR
 
 The graph is triage once, then plan, RCA, and status, repeating until the requested week. Week 4 adds close-out. The dataframe is not stored on the graph state. Synthetic nodes rebuild it from the scenario seed. MAUDE nodes read the hosted table. CI does not need a network, a key, or a database.
 
+## Jira
+
+Jira Cloud is the system of record for the manufacturer-complaint tickets. The guided page is the front end. The client is `TicketBoard` in `src/invalid_agent/integrations/jira.py`: create, search, comment, transition, and link over REST v3. The investigation graph still uses the read-only client and does not file these tickets.
+
+- **Auth.** Basic auth from `JIRA_BASE_URL` (alias `JIRA_SITE` or `JIRA_URL`), `JIRA_EMAIL`, and `JIRA_API_TOKEN` (alias `JIRA_TOKEN`). `JIRA_PROJECT_KEY` defaults to `INV`. Create the token at https://id.atlassian.com/manage-profile/security/api-tokens. Put it in the environment, or in Streamlit Community Cloud under the app's Settings, Secrets. `.streamlit/secrets.toml` is gitignored. The example file has empty placeholders.
+- **When it writes.** Public visitors never write. The three Jira secrets alone leave the page read-only; the investigation graph still uses `ReadOnlyJira`, and `python -m invalid_agent.integrations.jira seed` remains the owner-run create path. Button-press writes (File / Sync / Resolve) stay off unless the owner also sets `JIRA_OWNER_PASSCODE` and unlocks this session with that passcode. That choice is the owner's. After an unlock, Week 1 files the Action Items (To Do). Week 2 comments the draft and moves the issue to In Progress, then creates the cause tickets and relates them to the company ticket. Week 3 comments the fishbone finding and adds a `root-cause-<CODE>` label. Week 4 comments the close-out and moves the issue to Done. Nothing is posted on page load.
+- **Idempotency.** Each issue is found by the label `inv-ticket-<id>-<case>` before a create. Each comment carries `[inv-sync:<ticket>:<step>]`. A repeat click sees the marker and skips the comment and the transition. Transition ids are read from `GET /rest/api/3/issue/{key}/transitions`, not hard-coded. The epic `Manufacturer complaint tickets (independent review)` is searched by summary and created once.
+- **Rate guard.** At most 25 creates per session, and at most 25 `manufacturer-complaint` creates in the last day (JQL count). Reuse does not count. Without the owner passcode, or with any of the three Jira secrets missing, the write buttons stay hidden and the in-app tickets remain. An API error is shown as a short failure and does not include the token.
+
+## Jira setup
+
+Create the API token at https://id.atlassian.com/manage-profile/security/api-tokens. Paste these four values into Streamlit Community Cloud → the app → Settings → Secrets. The placeholders below are empty on purpose. `.streamlit/secrets.toml.example` has the same names.
+
+```toml
+JIRA_SITE = "https://<site>.atlassian.net"
+JIRA_EMAIL = "you@example.com"
+JIRA_API_TOKEN = ""
+JIRA_OWNER_PASSCODE = ""
+```
+
+`JIRA_BASE_URL` is accepted in place of `JIRA_SITE`. `JIRA_PROJECT_KEY` defaults to `INV`. Public visitors are read-only. Writes need the owner passcode in the app, in addition to the owner-run `python -m invalid_agent.integrations.jira seed` command. Leave `JIRA_OWNER_PASSCODE` empty on the public demo.
+
 ## Quickstart for CI
 
 ```bash
@@ -133,8 +155,8 @@ Do these in order. The agent cannot create the accounts. Nothing below is a paid
    python -m invalid_agent.integrations.jira seed
    ```
 
-   That command searches first and creates issues only when the case label is absent. A second run does not post. Issues are labeled `openfda` or `simulation`. The public page only reads and links those issues. A visitor cannot create one. Invite the reader to the free site (the free plan is not a public anonymous board).
-7. **Streamlit Community Cloud.** Sign in at https://share.streamlit.io with GitHub. Deploy this repo. Main file: `streamlit_app.py`. Paste `.streamlit/secrets.toml.example` into the secrets editor with the real values: `DATA_BACKEND=openfda`, `LLM_BACKEND=groq`, `GROQ_API_KEY`, `GROQ_MODEL`, `DATABASE_URL_READONLY`, and the three Jira secrets. Do not paste `OPENFDA_API_KEY` or the admin `DATABASE_URL`. Leave `MANUFACTURER_DISPLAY=real` so the page shows the firm names from the public reports. Set it to `anonymized` only to print Manufacturer A/B/C.
+   That command searches first and creates issues only when the case label is absent. A second run does not post. Issues are labeled `openfda` or `simulation`. The investigation loop only reads those issues. The guided page is read-only for visitors: the three Jira secrets do not show File or Sync buttons. To file tickets from the page, the owner also sets `JIRA_OWNER_PASSCODE` and enters it once per session. Invite the reader to the free site (the free plan is not a public anonymous board). `JIRA_SITE` is accepted as an alias of `JIRA_BASE_URL`.
+7. **Streamlit Community Cloud.** Sign in at https://share.streamlit.io with GitHub. Deploy this repo. Main file: `streamlit_app.py`. Paste `.streamlit/secrets.toml.example` into the secrets editor with the real values: `DATA_BACKEND=openfda`, `LLM_BACKEND=groq`, `GROQ_API_KEY`, `GROQ_MODEL`, `DATABASE_URL_READONLY`, and the three Jira secrets. Leave `JIRA_OWNER_PASSCODE` empty on the public demo so visitors cannot write. Set it only if you want to unlock button-press writes yourself. Do not paste `OPENFDA_API_KEY` or the admin `DATABASE_URL`. Leave `MANUFACTURER_DISPLAY=real` so the page shows the firm names from the public reports. Set it to `anonymized` only to print Manufacturer A/B/C.
 8. **Confirm.** Open the public URL. Press Reboot app once. Stay on the JJE chemistry-analyzer case. Week 1 should show 4,221 reports. Roche, Abbott Labs, and Siemens are over 1%. Ortho and The Binding Site are too few reports to judge. Ask `which companies are over 1%` and `how many complaints are in the dataset` with no question mark. Next stays off. Then type `Roche, Abbott Labs, and Siemens are over 1%.` Next turns on.
 
 Local Ollama, after `ollama pull llama3.1:8b`:

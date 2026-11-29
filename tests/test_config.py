@@ -13,9 +13,11 @@ from invalid_agent.config import (
 _SECRET_KEYS = (
     "LLM_BACKEND",
     "JIRA_BASE_URL",
+    "JIRA_SITE",
     "JIRA_URL",
     "JIRA_EMAIL",
     "JIRA_API_TOKEN",
+    "JIRA_OWNER_PASSCODE",
     "JIRA_TOKEN",
     "OPENFDA_API_KEY",
     "DATABASE_URL",
@@ -78,6 +80,11 @@ def test_jira_requires_all_three_values(monkeypatch):
     assert settings.jira_base_url == "https://example.atlassian.net"
     assert "super-secret-token" not in repr(settings)
     assert settings.redacted()["jira_api_token"] == "***"
+    monkeypatch.setenv("JIRA_OWNER_PASSCODE", "owner-pass")
+    settings = load_settings()
+    assert settings.jira_owner_passcode == "owner-pass"
+    assert settings.redacted()["jira_owner_passcode"] == "***"
+    assert "owner-pass" not in repr(settings)
 
 
 def test_plan_aliases_for_jira(monkeypatch):
@@ -91,9 +98,21 @@ def test_plan_aliases_for_jira(monkeypatch):
     assert "alias-token-value" not in repr(settings)
 
 
+def test_jira_site_is_an_alias_for_the_base_url(monkeypatch):
+    _clear(monkeypatch)
+    monkeypatch.setenv("JIRA_SITE", "https://neelsrejan.atlassian.net/")
+    monkeypatch.setenv("JIRA_EMAIL", "pm@example.com")
+    monkeypatch.setenv("JIRA_API_TOKEN", "site-token-value")
+    settings = load_settings()
+    assert settings.jira_enabled is True
+    assert settings.jira_base_url == "https://neelsrejan.atlassian.net"
+    assert "site-token-value" not in repr(settings)
+
+
 def test_preferred_jira_names_win_over_aliases(monkeypatch):
     _clear(monkeypatch)
     monkeypatch.setenv("JIRA_URL", "https://alias.atlassian.net")
+    monkeypatch.setenv("JIRA_SITE", "https://site.atlassian.net")
     monkeypatch.setenv("JIRA_BASE_URL", "https://preferred.atlassian.net")
     monkeypatch.setenv("JIRA_TOKEN", "alias-token")
     monkeypatch.setenv("JIRA_API_TOKEN", "preferred-token")
