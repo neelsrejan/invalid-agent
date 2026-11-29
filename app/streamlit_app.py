@@ -49,6 +49,10 @@ with checkout(_SRC):
         respond,
         reword_reply,
     )
+    import invalid_agent.ui.audit
+    import invalid_agent.ui.explore
+    import invalid_agent.ui.week1
+    import invalid_agent.ui.weeks
 
     note_imports()
 
@@ -229,8 +233,8 @@ def _talk_llm(rules_only: bool):
     if rules_only:
         return None
     try:
-        from invalid_agent.llm import get_llm
-
+        with checkout(_SRC):
+            from invalid_agent.llm import get_llm
         llm = get_llm()
     except Exception:
         return None
@@ -251,8 +255,8 @@ def _talk_client(beat_id: str, rules_only: bool) -> ToolCaller | None:
         return _tool_client(rules_only)
     if rules_only:
         return None
-    from invalid_agent.llm import GroqLLM
-
+    with checkout(_SRC):
+        from invalid_agent.llm import GroqLLM
     settings = load_settings()
     if not settings.groq_api_key:
         return None
@@ -447,8 +451,8 @@ def _offer_deck(view: dict, scenario: dict) -> None:
 
 
 def _deck_bytes(view: dict, scenario: dict) -> bytes | None:
-    from invalid_agent.artifacts.deck import write_deck
-
+    with checkout(_SRC):
+        from invalid_agent.artifacts.deck import write_deck
     facts = {
         "scenario_id": str(scenario.get("id") or "case"),
         "device": str(scenario.get("device") or "device"),
@@ -550,8 +554,8 @@ def _log_week_tickets(view: dict, week: int) -> None:
 
 
 def _render_audit(view: dict, step_id: str, scenario: dict) -> None:
-    from invalid_agent.ui.audit import hints_for
-
+    with checkout(_SRC):
+        from invalid_agent.ui.audit import hints_for
     facts = view.get("explore") or {}
     for line in hints_for(step_id):
         st.markdown(_say(line))
@@ -719,8 +723,8 @@ def _render_guided(rows: list[tuple[Path, dict, str]], rules_only: bool) -> None
 
 
 def main() -> None:
-    from invalid_agent.config import load_dotenv
-
+    with checkout(_SRC):
+        from invalid_agent.config import load_dotenv
     load_dotenv()
     _apply_streamlit_secrets()
     settings = load_settings()

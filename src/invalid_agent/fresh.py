@@ -120,15 +120,16 @@ def _stale(name: str, module: object, src: Path) -> bool:
 
 
 @contextmanager
-def checkout(src: Path) -> Iterator[Path]:
+def checkout(src: Path) -> Iterator[None]:
     """Hold the process lock across eviction, the imports, and ``note_imports``.
 
     ``src`` is the tree the caller passes to ``ensure_checkout``. ``sys.modules``
     is one shared dict, so one lock covers every session. A second session
-    blocks in ``ensure_checkout`` until this block finishes.
+    blocks in ``ensure_checkout`` until this block finishes. Every package
+    import outside the top block must also run inside ``checkout``.
     """
     with _LOCK:
-        yield src.resolve()
+        yield
 
 
 def ensure_checkout(src: Path) -> bool:
