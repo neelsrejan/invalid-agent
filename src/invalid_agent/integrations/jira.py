@@ -203,13 +203,16 @@ class ReadOnlyJira:
 EPIC_SUMMARY = "Manufacturer complaint tickets (independent review)"
 COMPLAINT_LABEL = "manufacturer-complaint"
 CREATE_LIMIT = 25
-# Two full walks are more than 25 manufacturer-complaint creates. 80 fits both
-# under the 300 write-request cap. The session cap stays 25.
-DAILY_CREATE_LIMIT = 80
-# One four-week walk is more than 40 HTTP writes. 120 stops a runaway session
+# A walk is about 13 creates. 150 leaves room for several visitors and our own
+# QA walks. The session cap stays 25.
+DAILY_CREATE_LIMIT = 150
+# One four-week walk is about 84 HTTP writes. 120 stops a runaway session
 # without blocking the story. The daily cap is shared by every visitor.
 SESSION_WRITE_LIMIT = 120
-DAILY_WRITE_LIMIT = 300
+DAILY_WRITE_LIMIT = 600
+# Creates and syncs stop this many writes before the daily cap. Closing a
+# ticket this session created does not draw on that budget at all.
+CLOSE_RESERVE = 120
 VISITOR_LABEL = "inv-visitor"
 CLEANED_LABEL = "inv-cleaned"
 CLEANUP_AGE = "-7d"
@@ -333,7 +336,13 @@ class DailyWriteLedger:
         )
 
     def allow(self) -> bool:
-        return self.count < self.limit
+        """True when a create or a sync may still write.
+
+        The last ``CLOSE_RESERVE`` writes are not available to creates or
+        syncs. Closing this session's issues does not call this.
+        """
+        reserve = CLOSE_RESERVE if self.limit > CLOSE_RESERVE else 0
+        return self.count < self.limit - reserve
 
     def add(self) -> None:
         self._load()
@@ -430,6 +439,7 @@ class TicketBoard:
         self.session_write_limit = session_write_limit
         self.daily_write_limit = daily_write_limit
         self.ledger = ledger
+        self._meter_close = False
         self._email = settings.jira_email
         self._token = settings.jira_api_token
         raw = transport or HttpxTransport(self.site, self._email, self._token)
@@ -442,6 +452,9 @@ class TicketBoard:
             return None
         if self.session_writes >= self.session_write_limit:
             return self._rate_limited(self.session_write_limit, scope="session-writes")
+        # A close or a cleanup delete does not use the daily sandbox budget.
+        if self._meter_close:
+            return None
         if self.ledger is not None and not self.ledger.allow():
             limited = self._rate_limited(self.ledger.limit, scope="daily-writes")
             return limited
@@ -451,8 +464,9 @@ class TicketBoard:
         if self.owner:
             return
         self.session_writes += 1
-        if self.ledger is not None:
-            self.ledger.add()
+        if self._meter_close or self.ledger is None:
+            return
+        self.ledger.add()
 
     def __repr__(self) -> str:
         return f"TicketBoard(project={self.project!r}, site={self.site!r})"
@@ -497,10 +511,16 @@ class TicketBoard:
         """Move to ``status_name`` using a transition id returned by the site."""
         if not self._visitor_may_write(key):
             return self._visitor_refused(key)
+        close = self.visitor and str(status_name or "").casefold() == "done"
+        previous = self._meter_close
+        if close:
+            self._meter_close = True
         try:
             return self._transition(key, status_name, hop=True)
         except WriteCapReached as cap:
             return cap.result
+        finally:
+            self._meter_close = previous
 
     def delete_issue(self, key: str) -> dict[str, Any]:
         if protected_issue(key):
@@ -538,11 +558,12 @@ class TicketBoard:
                     f"/rest/api/3/issue/{key}/transitions",
                     {"transition": {"id": via}},
                 )
-                moved = self._transition(key, status_name, hop=False)
-                if moved.get("action") != "error":
-                    return moved
-                # The first hop can land on In Progress before Done is offered.
-                return self._transition(key, status_name, hop=False)
+                moved: dict[str, Any] = {"ok": False, "action": "error", "key": key, "error": "NoTransition"}
+                for _attempt in range(2):
+                    moved = self._transition(key, status_name, hop=False)
+                    if moved.get("action") != "error":
+                        return moved
+                return moved
         if not chosen:
             return {"ok": False, "action": "error", "key": key, "error": "NoTransition"}
         self._transport.request(
@@ -1005,9 +1026,14 @@ class TicketBoard:
         for issue in self.search(jql):
             key = str(issue.get("key") or "")
             labels = (issue.get("fields") or {}).get("labels")
-            if not key or key in skip or protected_issue(key):
+            if not key or key in skip:
                 continue
-            if isinstance(labels, list) and labels and label not in [str(item) for item in labels]:
+            owned = isinstance(labels, list) and label in [str(item) for item in labels]
+            if isinstance(labels, list) and labels and not owned:
+                continue
+            # INV-1..39 stay put unless this session's label is on the issue.
+            # A payload that omits labels already matched the session JQL.
+            if protected_issue(key) and isinstance(labels, list) and labels and not owned:
                 continue
             pending.append(key)
         results: list[dict[str, Any]] = []
@@ -1277,14 +1303,19 @@ def cleanup_visitor_issues(
             "error": "delete-bound",
         }
     if not dry_run:
-        for key in matched:
-            removed = board.delete_issue(key)
-            if removed.get("ok"):
-                deleted.append(key)
-                continue
-            board.transition(key, "Done")
-            board.add_labels(key, [CLEANED_LABEL])
-            closed.append(key)
+        previous = getattr(board, "_meter_close", False)
+        board._meter_close = True
+        try:
+            for key in matched:
+                removed = board.delete_issue(key)
+                if removed.get("ok"):
+                    deleted.append(key)
+                    continue
+                board.transition(key, "Done")
+                board.add_labels(key, [CLEANED_LABEL])
+                closed.append(key)
+        finally:
+            board._meter_close = previous
     return {
         "ok": True,
         "jql": jql,

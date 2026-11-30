@@ -7,7 +7,7 @@ from typing import Any
 
 from invalid_agent.config import WEEK1_GROQ_FALLBACK, load_settings
 from invalid_agent.ui.audit import show_me_fact
-from invalid_agent.ui.plain import code_plain
+from invalid_agent.ui.plain import code_gloss, code_plain
 from invalid_agent.ui.week1 import _mentions, _pair_names_its_company, _segments
 
 _CODE = re.compile(r"\binv-[a-z]+\b", re.I)
@@ -112,7 +112,7 @@ def chip_reply(message: str, facts: dict[str, Any], step_id: str) -> str | None:
         return None
     bundle = _named_bundle(cleaned, facts)
     if bundle and "under 1" in cleaned and "cause" in cleaned:
-        parts = [code_plain(str(cause["code"])) for cause in bundle.get("causes") or []]
+        parts = [code_gloss(str(cause["code"])) for cause in bundle.get("causes") or []]
         if parts:
             return f"{bundle['name']} needs {' and '.join(parts)} to get under 1%."
     if bundle and "biggest invalid" in cleaned:
@@ -122,7 +122,7 @@ def chip_reply(message: str, facts: dict[str, Any], step_id: str) -> str | None:
             code = str(top.get("code") or "")
             return (
                 f"The biggest invalid category for {bundle['name']} is "
-                f"{code_plain(code)}, {int(top.get('count') or 0)} reports."
+                f"{code_gloss(code)}, {int(top.get('count') or 0)} reports."
             )
     if "how many" in cleaned and ("complaint" in cleaned or "report" in cleaned or "dataset" in cleaned):
         from invalid_agent.ui.explore import total_answer
@@ -132,17 +132,28 @@ def chip_reply(message: str, facts: dict[str, Any], step_id: str) -> str | None:
         return _flagged_sentence(facts)
     issue = _named_issue(cleaned, facts)
     if issue and "root cause" in cleaned:
-        plain = str(issue.get("plain") or code_plain(str(issue.get("code") or "")))
+        plain = code_gloss(str(issue.get("code") or ""))
         return (
             f"The most likely root cause for {issue['company']} is {plain}. "
             f"It points at the {issue.get('branch') or 'unassigned'} branch."
         )
     if issue and "co-reported" in cleaned:
         others = [str(item) for item in (issue.get("co_reported") or []) if str(item).strip()]
-        plain = str(issue.get("plain") or code_plain(str(issue.get("code") or "")))
+        plain = code_gloss(str(issue.get("code") or ""))
         if not others:
-            return f"{issue['company']} {plain} has no other label on those reports."
-        return f"The labels co-reported with {issue['company']} {plain} are {', '.join(others)}."
+            return f"{issue['company']}'s reports coded {plain} carry no other label."
+        return (
+            f"The labels co-reported with {issue['company']}'s reports coded {plain} "
+            f"are {', '.join(others)}."
+        )
+    if "projected" in cleaned and "invalid share" in cleaned:
+        rows = list(facts.get("closeouts") or [])
+        if rows:
+            parts = [
+                f"{row['company']} {float(row.get('projected') or 0) * 100:.2f}%"
+                for row in rows
+            ]
+            return "Projected invalid share after the fix: " + ", ".join(parts) + "."
     if "plan" in cleaned and "under 1" in cleaned:
         row = _named_closeout(cleaned, facts)
         if row:

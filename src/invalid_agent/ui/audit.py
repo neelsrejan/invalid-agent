@@ -11,7 +11,7 @@ from typing import Any
 import pandas as pd
 
 from invalid_agent.data.mapping import INVALID_LABELS, normalize_label
-from invalid_agent.ui.plain import code_plain
+from invalid_agent.ui.plain import code_gloss, code_plain
 
 THRESHOLD = 0.01
 MIN_REPORTS = 100
@@ -234,10 +234,10 @@ def issues_for(frame: pd.DataFrame, table: list[dict[str, Any]]) -> list[dict[st
 
 def _testimonial(company: str, cause: dict[str, Any], branch: str, others: list[str]) -> str:
     extra = f" The same reports also carry {others[0]}." if others else ""
-    plain = str(cause.get("plain") or cause.get("code") or "")
+    plain = code_gloss(str(cause.get("code") or "")) or str(cause.get("plain") or "")
     return (
         f"Simulated note from {company}. "
-        f"The {int(cause['count'])} reports are {plain}. They point at the {branch} branch.{extra} "
+        f"The {int(cause['count'])} reports are coded {plain}. They point at the {branch} branch.{extra} "
         "This note was written for the exercise and was not sent."
     )
 

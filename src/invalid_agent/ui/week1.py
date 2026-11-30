@@ -33,6 +33,32 @@ class Week1Verdict:
     companies: tuple[str, ...]
 
 
+def _strip_goal_aside(text: str) -> str:
+    """Drop a trailing rubric leak. The reply stays the answer."""
+    return re.sub(r"\s*However, the goal requires\b.*$", "", str(text or ""), flags=re.I | re.S).strip()
+
+
+def _label_small_companies(prose: str, facts: dict[str, Any]) -> str:
+    """A small company named with its rate is labeled too few, not left as a flag."""
+    if "too few" in prose.casefold():
+        return prose
+    extra: list[str] = []
+    for row in facts.get("companies") or []:
+        if row.get("enough"):
+            continue
+        name = str(row.get("name") or "")
+        if not name or name.casefold() not in prose.casefold():
+            continue
+        pct = f"{float(row['share']) * 100:.2f}%"
+        extra.append(f"{name} ({pct}) has too few reports to judge.")
+    if not extra:
+        return prose
+    body = prose.rstrip()
+    if body.endswith("."):
+        body = body[:-1]
+    return body + ". " + " ".join(extra)
+
+
 def judge_week1(message: str, view: dict[str, Any], client: Any | None) -> Week1Verdict:
     facts = view.get("explore") or {}
     if client is None:
@@ -329,6 +355,7 @@ def _guard(
     prose: str,
     payload: dict[str, Any],
 ) -> Week1Verdict:
+    prose = _label_small_companies(_strip_goal_aside(prose), facts)
     meets = _as_bool(payload.get("meets_goal"))
     reason = str(payload.get("reason") or "").strip()
     official = [str(row["name"]) for row in facts.get("companies") or []]

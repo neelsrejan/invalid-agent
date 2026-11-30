@@ -189,25 +189,26 @@ def test_a_wrong_code_parenthetical_is_rewritten():
     from invalid_agent.ui.plain import correct_code_labels, gloss_once
 
     fixed = correct_code_labels("INV-USR (no usable result)")
-    assert fixed == "someone used it the wrong way (INV-USR)"
+    assert fixed == "INV-USR (someone used it the wrong way)"
     swapped = correct_code_labels("no usable result (INV-USR)")
-    assert swapped == "someone used it the wrong way (INV-USR)"
+    assert swapped == "INV-USR (someone used it the wrong way)"
     tied = "INV-MECH or INV-SW (tied at 4), INV-NOR (12%), INV-MECH (12)"
     assert correct_code_labels(tied) == tied
     shown = gloss_once("INV-USR (no usable result)", set())
-    assert "used it the wrong way" in shown
-    assert "INV-USR (no usable result)" not in shown
+    assert shown == "INV-USR (someone used it the wrong way)"
     tied_gloss = gloss_once(
         "Roche needs INV-MECH and INV-NOR, Abbott Labs needs INV-MECH or INV-SW (tied at 4).",
         set(),
     )
-    assert "a mechanical problem (INV-MECH)" in tied_gloss
-    assert "a software abort (INV-SW)" in tied_gloss
-    assert "no usable result (INV-NOR)" in tied_gloss
+    assert "INV-MECH (mechanical problem)" in tied_gloss
+    assert "INV-SW (software abort)" in tied_gloss
+    assert "INV-NOR (no usable result)" in tied_gloss
     assert "(tied at 4)" in tied_gloss
-    assert "INV-MECH or" not in tied_gloss
-    again = gloss_once("INV-MECH leads.", set())
-    assert "a mechanical problem (INV-MECH)" in again
+    assert "a mechanical problem (INV-MECH)" not in tied_gloss
+    again = gloss_once("Roche INV-MECH is Machine.", set())
+    assert again == "Roche INV-MECH (mechanical problem) is Machine."
+    titled = gloss_once("Data alert: mechanical problem (INV-MECH)", set())
+    assert titled == "Data alert: mechanical problem (INV-MECH)"
 
 
 def test_week_one_does_not_say_a_later_weeks_finding():
@@ -305,7 +306,7 @@ def test_week_three_note_names_the_cause_once():
         text = str(issue["testimonial"])
         assert str(issue["count"]) in text
         assert text.count(str(issue["code"])) == 1
-        assert "(mechanical problem)" not in text
+        assert "are coded" in text
         assert "reports (" not in text
 
 
@@ -330,3 +331,49 @@ def test_roche_closeout_chip_uses_roches_projected_rate():
     assert projected in card
     assert "Roche" in card
     assert ("gets under 1%" if roche["under"] else "stays over 1%") in card
+
+
+def test_projected_share_chip_names_each_closeout_rate():
+    from invalid_agent.ui.weeks import chip_reply
+
+    view = _view(4)
+    facts = view["explore"]
+    reply = chip_reply("what is the projected invalid share after the fix", facts, "closeout")
+    rows = list(facts["closeouts"])
+    assert rows
+    for row in rows:
+        percent = f"{float(row['projected']) * 100:.2f}%"
+        assert row["company"] in reply
+        assert percent in reply
+    assert "However" not in reply
+
+
+def test_week_one_chips_skip_the_rubric_and_label_a_small_company():
+    from invalid_agent.ui.week1 import judge_week1
+
+    view = _view(1)
+    facts = view["explore"]
+    ortho = next(row for row in facts["companies"] if row["name"] == "Ortho")
+    percent = f"{float(ortho['share']) * 100:.2f}%"
+
+    class Dump:
+        model = "openai/gpt-oss-20b"
+
+        def complete(self, **_kwargs):
+            return (
+                "This file has 4221 reports. Ortho is over 1% "
+                f"({percent}). However, the goal requires naming only the flagged companies.\n"
+                '{"meets_goal": false, "reason": "question", "companies": []}'
+            )
+
+    counted = judge_week1("how many complaints are in the dataset", view, Dump())
+    assert "4221" in counted.text
+    assert "However, the goal requires" not in counted.text
+    assert "too few reports to judge" in counted.text
+    over, _, few = counted.text.partition("Ortho")
+    assert percent in counted.text
+    listed = judge_week1("which companies are over 1%", view, None)
+    head, _, tail = listed.text.partition("Too few")
+    assert "Ortho" not in head
+    assert "Ortho" in tail
+    assert percent in tail
