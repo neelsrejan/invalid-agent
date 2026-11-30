@@ -102,6 +102,27 @@ def _flagged_sentence(facts: dict[str, Any]) -> str:
     return f"{', '.join(names[:-1])}, and {names[-1]} are over 1%."
 
 
+def _small_company_sentence(facts: dict[str, Any]) -> str:
+    rows = [
+        row
+        for row in facts.get("companies") or []
+        if not row.get("enough") and row.get("name")
+    ]
+    if not rows:
+        return "No company has too few reports to judge."
+
+    def one(row: dict[str, Any]) -> str:
+        share = float(row.get("share") or 0) * 100
+        return f"{row['name']} ({int(row['invalid'])}/{int(row['total'])} = {share:.2f}%)"
+
+    names = [one(row) for row in rows]
+    if len(names) == 1:
+        return f"{names[0]} has too few reports to judge."
+    if len(names) == 2:
+        return f"{names[0]} and {names[1]} have too few reports to judge."
+    return f"{', '.join(names[:-1])}, and {names[-1]} have too few reports to judge."
+
+
 def chip_reply(message: str, facts: dict[str, Any], step_id: str) -> str | None:
     """Answer a suggested chip from the table. A chip never gets the mismatch line."""
     from invalid_agent.ui.audit import prompts_for
@@ -130,6 +151,8 @@ def chip_reply(message: str, facts: dict[str, Any], step_id: str) -> str | None:
         return total_answer(facts)
     if "which companies are over 1" in cleaned:
         return _flagged_sentence(facts)
+    if "too few" in cleaned:
+        return _small_company_sentence(facts)
     issue = _named_issue(cleaned, facts)
     if issue and "root cause" in cleaned:
         plain = code_gloss(str(issue.get("code") or ""))

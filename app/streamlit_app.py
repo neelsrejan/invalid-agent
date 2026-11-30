@@ -819,7 +819,8 @@ def _notice_from_results(results: list[dict], extras: list[str] | None = None) -
     parts = []
     if closed:
         names = " ".join(key for key, _url in closed)
-        parts.append(f"Closed {len(closed)} tickets: {names}")
+        noun = "ticket" if len(closed) == 1 else "tickets"
+        parts.append(f"Closed {len(closed)} {noun}: {names}")
     if created:
         parts.append(f"Created {len(created)}")
     if updated:
@@ -1774,7 +1775,7 @@ def _render_closeout_charts(view: dict, scenario: dict, week: int) -> None:
 def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
     with checkout(_SRC):
         from invalid_agent.ui.audit import closeout_card, hints_for
-        from invalid_agent.ui.plain import code_gloss
+        from invalid_agent.ui.plain import code_note
     facts = view.get("explore") or {}
     for line in hints_for(step_id):
         st.markdown(_say(line))
@@ -1853,11 +1854,11 @@ def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
                     st.markdown(key)
             tied = bundle.get("tied") or []
             if tied:
-                names = " or ".join(code_gloss(str(code)) for code in tied)
-                causes = f"{names} (tied at {int(bundle.get('tie_count') or 0)})"
+                note = f"tied at {int(bundle.get('tie_count') or 0)}"
+                causes = " or ".join(code_note(str(code), note) for code in tied)
             else:
                 causes = ", ".join(
-                    f"{code_gloss(str(cause['code']))} ({int(cause['count'])})" for cause in bundle["causes"]
+                    code_note(str(cause["code"]), str(int(cause["count"]))) for cause in bundle["causes"]
                 )
             st.markdown(
                 _say(
@@ -2198,6 +2199,11 @@ def main() -> None:
         else:
             _render_guided(rows, rules_only)
     finally:
+        # A run that armed no follow-up job must not leave the Jira buttons stuck.
+        # st.rerun() and a render error both land here.
+        if not st.session_state.get("jira_job"):
+            st.session_state.jira_busy = ""
+            st.session_state.jira_running = ""
         # Lazy imports during the page run have to be stamped too, or the next
         # rerun treats them as leftovers from the previous release and reloads.
         note_imports()

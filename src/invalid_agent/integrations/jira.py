@@ -452,7 +452,8 @@ class TicketBoard:
             return None
         if self.session_writes >= self.session_write_limit:
             return self._rate_limited(self.session_write_limit, scope="session-writes")
-        # A close or a cleanup delete does not use the daily sandbox budget.
+        # Any visitor move to Done, including the hop it needs, and a cleanup
+        # delete, stay outside the daily budget. The session cap above still applies.
         if self._meter_close:
             return None
         if self.ledger is not None and not self.ledger.allow():
@@ -508,7 +509,14 @@ class TicketBoard:
         self._transport.request("POST", f"/rest/api/3/issue/{key}/comment", {"body": _adf_lines(text)})
 
     def transition(self, key: str, status_name: str) -> dict[str, Any]:
-        """Move to ``status_name`` using a transition id returned by the site."""
+        """Move to ``status_name`` using a transition id returned by the site.
+
+        A visitor move to Done does not use the daily write budget. That is
+        every Done move this session is allowed to make, not only
+        ``close_session_issues``, and it includes the In Progress hop Done
+        sometimes needs. Creates, comments, labels, and any other status
+        still use the daily budget. The session write cap still applies.
+        """
         if not self._visitor_may_write(key):
             return self._visitor_refused(key)
         close = self.visitor and str(status_name or "").casefold() == "done"
@@ -1031,10 +1039,8 @@ class TicketBoard:
             owned = isinstance(labels, list) and label in [str(item) for item in labels]
             if isinstance(labels, list) and labels and not owned:
                 continue
-            # INV-1..39 stay put unless this session's label is on the issue.
-            # A payload that omits labels already matched the session JQL.
-            if protected_issue(key) and isinstance(labels, list) and labels and not owned:
-                continue
+            # INV-1..39 close only when this session's label is on the issue
+            # (checked above); a payload without labels matched the session JQL.
             pending.append(key)
         results: list[dict[str, Any]] = []
         total = len(pending)

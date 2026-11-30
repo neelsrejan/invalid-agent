@@ -200,15 +200,38 @@ def test_a_wrong_code_parenthetical_is_rewritten():
         "Roche needs INV-MECH and INV-NOR, Abbott Labs needs INV-MECH or INV-SW (tied at 4).",
         set(),
     )
-    assert "INV-MECH (mechanical problem)" in tied_gloss
-    assert "INV-SW (software abort)" in tied_gloss
+    assert tied_gloss.count("INV-MECH (mechanical problem)") == 1
+    assert "INV-SW (software abort, tied at 4)" in tied_gloss
     assert "INV-NOR (no usable result)" in tied_gloss
-    assert "(tied at 4)" in tied_gloss
+    assert "tied at 4" in tied_gloss
+    assert "(software abort) (tied at 4)" not in tied_gloss
     assert "a mechanical problem (INV-MECH)" not in tied_gloss
     again = gloss_once("Roche INV-MECH is Machine.", set())
     assert again == "Roche INV-MECH (mechanical problem) is Machine."
     titled = gloss_once("Data alert: mechanical problem (INV-MECH)", set())
     assert titled == "Data alert: mechanical problem (INV-MECH)"
+    kept = gloss_once("INV-NOR (12%) and INV-MECH (12).", set())
+    assert "INV-NOR (no usable result, 12%)" in kept
+    assert "INV-MECH (mechanical problem, 12)" in kept
+
+
+def test_week_one_too_few_chip_names_ortho_not_the_flagged_set():
+    from invalid_agent.ui.audit import prompts_for
+    from invalid_agent.ui.week1 import judge_week1
+    from invalid_agent.ui.weeks import chip_reply
+
+    view = _view(1)
+    facts = view["explore"]
+    prompt = next(item for item in prompts_for("eda", facts) if "too few" in item)
+    reply = chip_reply(prompt, facts, "eda")
+    assert reply is not None
+    assert "Ortho (1/64 = 1.56%)" in reply
+    assert "too few reports to judge" in reply
+    assert "Roche, Abbott Labs, and Siemens are over 1%" not in reply
+    assert "Roche" not in reply
+    shown = judge_week1(prompt, view, None)
+    assert "Ortho (1/64 = 1.56%)" in shown.text
+    assert "Roche" not in shown.text
 
 
 def test_week_one_does_not_say_a_later_weeks_finding():

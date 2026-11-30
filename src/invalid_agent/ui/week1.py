@@ -61,6 +61,11 @@ def _label_small_companies(prose: str, facts: dict[str, Any]) -> str:
 
 def judge_week1(message: str, view: dict[str, Any], client: Any | None) -> Week1Verdict:
     facts = view.get("explore") or {}
+    cleaned = " ".join(str(message or "").casefold().split()).rstrip("?.")
+    if cleaned == "which companies have too few reports to judge":
+        from invalid_agent.ui.weeks import _small_company_sentence
+
+        return Week1Verdict(_small_company_sentence(facts), False, "chip", ())
     if client is None:
         return _python(message, facts, "no model")
     raw = _complete(client, message, facts)

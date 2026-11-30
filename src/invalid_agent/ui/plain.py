@@ -230,8 +230,6 @@ def correct_code_labels(text: str) -> str:
         inside = _bare_meaning(match.group(2)).casefold()
         if code not in CODE_PLAIN or inside not in meanings:
             return match.group(0)
-        if inside == gloss_tail(code).casefold():
-            return code_gloss(code)
         return code_gloss(code)
 
     updated = re.sub(r"\b(INV-[A-Z0-9]+)\s*\(([^)]*)\)", code_first, str(text or ""), flags=re.I)
@@ -257,16 +255,39 @@ def correct_code_labels(text: str) -> str:
     )
 
 
+def code_note(code: str, note: str = "") -> str:
+    """Code, gloss, and one extra note in a single parenthetical.
+
+    ``INV-SW`` with ``tied at 4`` is ``INV-SW (software abort, tied at 4)``.
+    """
+    key = str(code or "").strip()
+    tail = gloss_tail(key)
+    extra = str(note or "").strip().strip("()")
+    if tail and extra:
+        return f"{key} ({tail}, {extra})"
+    if tail:
+        return f"{key} ({tail})"
+    if extra:
+        return f"{key} ({extra})"
+    return key
+
+
 def _gloss_already(text: str, code: str) -> bool:
-    tail = gloss_tail(code).casefold()
-    folded = text.casefold()
-    code_folded = code.casefold()
+    tail = gloss_tail(code)
     if not tail:
         return False
+    if re.search(
+        rf"\b{re.escape(code)}\s*\(\s*(?:a |an |the )?{re.escape(tail)}\b",
+        text,
+        flags=re.I,
+    ):
+        return True
     for article in ("", "a ", "an ", "the "):
-        if f"{code_folded} ({article}{tail})" in folded:
-            return True
-        if f"{article}{tail} ({code_folded})" in folded:
+        if re.search(
+            rf"\b{re.escape(article + tail)}\s*\(\s*{re.escape(code)}\s*\)",
+            text,
+            flags=re.I,
+        ):
             return True
     return False
 
@@ -296,9 +317,14 @@ def _gloss_once_piece(sentence: str, seen: set[str], explained: set[str]) -> str
         tail = gloss_tail(code)
         if tail and not _gloss_already(updated, code):
             updated = re.sub(
-                rf"\b{re.escape(code)}\b",
-                f"{code} ({tail})",
+                rf"\b{re.escape(code)}\b(?:\s*\(([^)]*)\))?",
+                lambda match, code=code, tail=tail: (
+                    f"{code} ({tail}, {match.group(1).strip()})"
+                    if match.group(1)
+                    else f"{code} ({tail})"
+                ),
                 updated,
+                count=1,
             )
         explained.add(code)
     shorts = (

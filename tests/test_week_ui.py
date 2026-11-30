@@ -854,6 +854,17 @@ def test_notice_counts_match_the_keys_and_a_full_day_is_a_plain_sentence():
     assert paused == JIRA_PAUSED
     assert empty == []
     assert "Sending to Jira" not in paused
+    one, _links = _notice_from_results(
+        [{"ok": True, "action": "transitioned", "to": "Done", "key": "INV-55", "url": "https://example/INV-55"}]
+    )
+    assert one.startswith("Closed 1 ticket: INV-55")
+    two, _links = _notice_from_results(
+        [
+            {"ok": True, "action": "transitioned", "to": "Done", "key": "INV-92", "url": ""},
+            {"ok": True, "action": "transitioned", "to": "Done", "key": "INV-93", "url": ""},
+        ]
+    )
+    assert two.startswith("Closed 2 tickets: INV-92 INV-93")
 
 
 def test_a_full_sandbox_does_not_show_send_progress(monkeypatch):
@@ -922,6 +933,28 @@ def test_a_list_banner_stays_off_the_ticket_and_survives_show_me(monkeypatch):
         _fresh_ledger()
 
 
+def test_a_leftover_jira_busy_flag_does_not_stick_on_the_ticket(monkeypatch):
+    from test_jira_board import MemorySite
+
+    _fresh_ledger()
+    try:
+        _set_jira(monkeypatch, passcode=None)
+        _patch_jira_transport(monkeypatch, MemorySite())
+        _scenario, _frame, app = _boot(monkeypatch)
+        _set_jira(monkeypatch, passcode=None)
+        app = _click_key(app, "show-me")
+        app.session_state["jira_busy"] = "plan"
+        app.session_state["jira_job"] = ""
+        app.run()
+        assert app.session_state.get("jira_busy") in {"", None}
+        app.query_params["ticket"] = "W1-roche"
+        app.run()
+        button = next(item for item in app.button if item.key == "jira-ticket-W1-roche")
+        assert button.disabled is False
+    finally:
+        _fresh_ledger()
+
+
 def test_an_in_flight_jira_run_disables_every_jira_button(monkeypatch):
     from test_jira_board import MemorySite
 
@@ -938,6 +971,7 @@ def test_an_in_flight_jira_run_disables_every_jira_button(monkeypatch):
         jira_buttons = [button for button in app.button if str(button.key or "").startswith("jira-")]
         assert len(jira_buttons) >= 2
         assert all(button.disabled for button in jira_buttons)
+        assert app.session_state.get("jira_busy") in {"", None}
         assert app.session_state.get("jira_running") in {"", None}
     finally:
         _fresh_ledger()
