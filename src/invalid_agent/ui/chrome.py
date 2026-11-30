@@ -21,6 +21,7 @@ OUTLINED_KEYS = (
     "jira-sync-drafts",
     "jira-sync-findings",
 )
+OUTLINED_PREFIXES = ("jira-file-", "jira-ticket-")
 
 SANDBOX_CAPTION = (
     "Tickets sync to a live Jira sandbox. "
@@ -68,7 +69,8 @@ def plain_gate(sentence: str) -> str:
 
 def accent_css() -> str:
     selectors = ",\n".join(
-        f'div[class*="st-key-{key}"] button' for key in OUTLINED_KEYS
+        [f'div[class*="st-key-{key}"] button' for key in OUTLINED_KEYS]
+        + [f'div[class*="st-key-{prefix}"] button' for prefix in OUTLINED_PREFIXES]
     )
     return f"""
 <style>

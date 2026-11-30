@@ -139,15 +139,19 @@ class MemorySite:
         return {"id": str(self._n), "key": key}
 
     def _match(self, jql: str) -> list[dict]:
-        label = ""
-        if 'labels = "' in jql:
-            label = jql.split('labels = "', 1)[1].split('"', 1)[0]
-        elif "labels = " in jql:
-            label = jql.split("labels = ", 1)[1].split(" ", 1)[0].strip()
+        import re
+
+        wanted = [
+            match.group(1) or match.group(2)
+            for match in re.finditer(r'labels\s*=\s*(?:"([^"]+)"|([A-Za-z0-9][A-Za-z0-9_-]*))', jql)
+        ]
+        excluded = re.findall(r'labels\s+not\s+in\s*\(\s*"?([A-Za-z0-9_-]+)"?\s*\)', jql)
         old = "created <= -7d" in jql
         matched = []
         for issue in self.issues:
-            if label and label not in issue["labels"]:
+            if any(label not in issue["labels"] for label in wanted):
+                continue
+            if any(label in issue["labels"] for label in excluded):
                 continue
             if old and int(issue.get("age_days") or 0) < 7:
                 continue

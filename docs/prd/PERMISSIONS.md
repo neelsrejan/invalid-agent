@@ -16,7 +16,7 @@ The API token is an Atlassian token for that user. This app does not request an 
 
 An explicit button may create, comment, transition, set points, and assign a sprint. Nothing is posted on page load. Week 4 also closes the remaining plan tasks and the epic.
 
-Caps of 25 creates, in `CREATE_LIMIT` and `DAILY_CREATE_LIMIT`, plus write-request caps of 120 per visitor session and 300 per UTC day. The owner bypasses the write-request caps. Search does not count.
+Caps of 25 creates per session and 80 manufacturer-complaint creates per UTC day, in `CREATE_LIMIT` and `DAILY_CREATE_LIMIT`, plus write-request caps of 120 per visitor session and 300 per UTC day. The daily create cap fits two full walks. The owner bypasses the write-request caps. Search does not count. A visitor can change only an issue that already carries `inv-visitor` and that session's label.
 
 - Session cap: creates in this Streamlit session, including a new epic and a new sprint.
 - Daily cap: `manufacturer-complaint` issues created in the last day, counted with JQL. Reuse does not count.

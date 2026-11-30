@@ -653,9 +653,7 @@ def _ledger_for(day: str):
 
 def _jira_board():
     with checkout(_SRC):
-        from datetime import date
-
-        from invalid_agent.integrations.jira import TicketBoard
+        from invalid_agent.integrations.jira import TicketBoard, utc_day
 
     settings = load_settings()
     if not settings.jira_enabled:
@@ -667,7 +665,7 @@ def _jira_board():
         visitor=not owner,
         session_id=str(st.session_state.get("jira_session_id") or ""),
         session_writes=int(st.session_state.get("jira_writes") or 0),
-        ledger=_ledger_for(date.today().isoformat()),
+        ledger=_ledger_for(utc_day()),
     )
 
 
@@ -1742,28 +1740,6 @@ def _render_guided(rows: list[tuple[Path, dict, str]], rules_only: bool) -> None
     _nav(week, beat, False, view)
 
 
-def _maybe_cleanup_visitors() -> None:
-    """Delete old visitor tickets at most once an hour. A failure does not block the page."""
-    if os.environ.get("PYTEST_CURRENT_TEST"):
-        return
-    settings = load_settings()
-    if not settings.jira_enabled:
-        return
-    with checkout(_SRC):
-        from datetime import date
-
-        from invalid_agent.integrations.jira import TicketBoard, cleanup_visitor_issues
-
-    try:
-        ledger = _ledger_for(date.today().isoformat())
-        if not ledger.cleanup_due(time.time()):
-            return
-        cleanup_visitor_issues(TicketBoard(settings, owner=True))
-        ledger.mark_cleanup(time.time())
-    except Exception:
-        return
-
-
 def main() -> None:
     with checkout(_SRC):
         from invalid_agent.config import load_dotenv
@@ -1782,7 +1758,6 @@ def main() -> None:
         scenario = load_scenario(path)
         rows.append((path, scenario, f"{scenario.get('id')} — {scenario.get('title', '')}"))
     _init_state([str(scenario.get("id")) for _path, scenario, _label in rows])
-    _maybe_cleanup_visitors()
     rules_only = bool(settings.rules_only)
     try:
         selected = _selected_ticket()

@@ -203,7 +203,9 @@ class ReadOnlyJira:
 EPIC_SUMMARY = "Manufacturer complaint tickets (independent review)"
 COMPLAINT_LABEL = "manufacturer-complaint"
 CREATE_LIMIT = 25
-DAILY_CREATE_LIMIT = 25
+# Two full walks are more than 25 manufacturer-complaint creates. 80 fits both
+# under the 300 write-request cap. The session cap stays 25.
+DAILY_CREATE_LIMIT = 80
 # One four-week walk is more than 40 HTTP writes. 120 stops a runaway session
 # without blocking the story. The daily cap is shared by every visitor.
 SESSION_WRITE_LIMIT = 120
@@ -211,6 +213,8 @@ DAILY_WRITE_LIMIT = 300
 VISITOR_LABEL = "inv-visitor"
 CLEANED_LABEL = "inv-cleaned"
 CLEANUP_AGE = "-7d"
+CLEANUP_DELETE_LIMIT = 200
+_PROTECTED_ISSUE_MAX = 39
 _STATUS_RANK = {"to do": 0, "in progress": 1, "done": 2}
 
 _FIELD_MAPS: dict[str, dict[str, str]] = {}
@@ -222,6 +226,12 @@ def clear_board_caches() -> None:
     _FIELD_MAPS.clear()
     _RELATES.clear()
     _EPICS.clear()
+
+
+def _forget_epic(key: str) -> None:
+    for cache_key, cached in list(_EPICS.items()):
+        if cached == key:
+            del _EPICS[cache_key]
 
 
 def review_marker(ticket_id: str, step: str) -> str:
@@ -251,7 +261,25 @@ def jql_project(project: str) -> str:
 
 def visitor_cleanup_jql(project: str = "INV") -> str:
     """Only visitor issues older than 7 days. Owner tickets are not in this query."""
-    return f"project = {jql_project(project)} AND labels = {VISITOR_LABEL} AND created <= {CLEANUP_AGE}"
+    return (
+        f'project = {jql_project(project)} AND labels = "{VISITOR_LABEL}" '
+        f'AND labels not in ("{CLEANED_LABEL}") AND created <= {CLEANUP_AGE}'
+    )
+
+
+def utc_day() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).date().isoformat()
+
+
+def protected_issue(key: str) -> bool:
+    """INV-1 through INV-39 are the owner's seeded issues. Cleanup never deletes them."""
+    match = re.fullmatch(r"INV-(\d+)", str(key or ""))
+    if not match:
+        return False
+    number = int(match.group(1))
+    return 1 <= number <= _PROTECTED_ISSUE_MAX
 
 
 def session_label(session_id: str) -> str:
@@ -304,6 +332,7 @@ class DailyWriteLedger:
         return self.count < self.limit
 
     def add(self) -> None:
+        self._load()
         self.count += 1
         self._save()
 
@@ -433,13 +462,24 @@ class TicketBoard:
         return f"{self.site}/browse/{key}"
 
     def search(self, jql: str) -> list[dict[str, Any]]:
-        payload = self._transport.request(
-            "POST",
-            "/rest/api/3/search/jql",
-            {"jql": jql, "maxResults": 50, "fields": ["summary", "labels", "status", "issuetype"]},
-        )
-        issues = payload.get("issues") if isinstance(payload, dict) else None
-        return list(issues) if isinstance(issues, list) else []
+        found: list[dict[str, Any]] = []
+        token = ""
+        for _page in range(40):
+            body: dict[str, Any] = {
+                "jql": jql,
+                "maxResults": 50,
+                "fields": ["summary", "labels", "status", "issuetype"],
+            }
+            if token:
+                body["nextPageToken"] = token
+            payload = self._transport.request("POST", "/rest/api/3/search/jql", body)
+            issues = payload.get("issues") if isinstance(payload, dict) else None
+            if isinstance(issues, list):
+                found.extend(item for item in issues if isinstance(item, dict))
+            token = str((payload or {}).get("nextPageToken") or "") if isinstance(payload, dict) else ""
+            if not token:
+                break
+        return found
 
     def create(self, fields: dict[str, Any]) -> dict[str, str]:
         payload = self._transport.request("POST", "/rest/api/3/issue", {"fields": fields})
@@ -448,18 +488,25 @@ class TicketBoard:
         return {"id": str(payload.get("id") or ""), "key": str(payload.get("key") or "")}
 
     def comment(self, key: str, text: str) -> None:
+        if not self._visitor_may_write(key):
+            return
         self._transport.request("POST", f"/rest/api/3/issue/{key}/comment", {"body": _adf_lines(text)})
 
     def transition(self, key: str, status_name: str) -> dict[str, Any]:
         """Move to ``status_name`` using a transition id returned by the site."""
+        if not self._visitor_may_write(key):
+            return self._visitor_refused(key)
         try:
             return self._transition(key, status_name, hop=True)
         except WriteCapReached as cap:
             return cap.result
 
     def delete_issue(self, key: str) -> dict[str, Any]:
+        if not self._visitor_may_write(key):
+            return self._visitor_refused(key)
         try:
             self._transport.request("DELETE", f"/rest/api/3/issue/{key}", None)
+            _forget_epic(key)
             return self._ok("deleted", key, creates=0)
         except WriteCapReached as cap:
             return cap.result
@@ -500,6 +547,8 @@ class TicketBoard:
 
     def link(self, left: str, right: str) -> dict[str, Any]:
         """Relate two issues. A second call for the same pair does not post."""
+        if not self._visitor_may_write(left) or not self._visitor_may_write(right):
+            return self._visitor_refused(left)
         try:
             return self._link(left, right)
         except WriteCapReached as cap:
@@ -530,6 +579,8 @@ class TicketBoard:
         return {"ok": True, "action": "linked", "key": left}
 
     def add_labels(self, key: str, labels: list[str]) -> dict[str, Any]:
+        if not self._visitor_may_write(key):
+            return self._visitor_refused(key)
         wanted = [label for label in labels if label]
         if not wanted:
             return {"ok": True, "action": "skipped", "key": key}
@@ -558,8 +609,8 @@ class TicketBoard:
                 summary=summary,
                 description=description,
                 creates_used=creates_used,
-            extra_labels=extra_labels or [],
-        )
+                extra_labels=extra_labels or [],
+            )
         except WriteCapReached as cap:
             return cap.result
         except Exception as exc:
@@ -583,8 +634,8 @@ class TicketBoard:
                 step=step,
                 body=body,
                 status=status,
-            labels=labels or [],
-        )
+                labels=labels or [],
+            )
         except WriteCapReached as cap:
             return cap.result
         except Exception as exc:
@@ -629,6 +680,8 @@ class TicketBoard:
         return ""
 
     def _ensure_points(self, key: str, points: int) -> dict[str, Any]:
+        if not self._visitor_may_write(key):
+            return self._visitor_refused(key)
         field = self._story_points_field()
         if field:
             try:
@@ -797,14 +850,22 @@ class TicketBoard:
         extra_labels: list[str],
     ) -> dict[str, Any]:
         label = ticket_label(ticket_id, case_id)
-        found = self.search(f'project = {jql_project(self.project)} AND labels = "{label}"')
+        clauses = [f"project = {jql_project(self.project)}", f'labels = "{label}"']
+        if self.visitor:
+            clauses.append(f'labels = "{session_label(self.session_id)}"')
+        found = self.search(" AND ".join(clauses))
         for issue in found:
             labels = (issue.get("fields") or {}).get("labels") or []
             issue_key = str(issue.get("key") or "")
-            if label in labels and issue_key:
-                reused = self._ok("reused", issue_key, creates=0)
-                reused["epic_key"] = self._find_epic()
-                return reused
+            if label not in labels or not issue_key:
+                continue
+            if self.visitor and (
+                VISITOR_LABEL not in labels or session_label(self.session_id) not in labels
+            ):
+                continue
+            reused = self._ok("reused", issue_key, creates=0)
+            reused["epic_key"] = self._find_epic()
+            return reused
         epic_key = self._find_epic()
         needed = 1 if epic_key else 2
         if creates_used + needed > self.create_limit:
@@ -818,7 +879,8 @@ class TicketBoard:
             if not epic_key:
                 return self._failure(RuntimeError("Jira returned no issue key"))
             creates += 1
-            _EPICS[self._cache_key()] = epic_key
+            if not self.visitor:
+                _EPICS[self._cache_key()] = epic_key
         labels = [COMPLAINT_LABEL, label, *extra_labels]
         if self.visitor:
             labels.extend([VISITOR_LABEL, session_label(self.session_id)])
@@ -846,6 +908,8 @@ class TicketBoard:
         status: str,
         labels: list[str],
     ) -> dict[str, Any]:
+        if not self._visitor_may_write(key):
+            return self._visitor_refused(key)
         marker = review_marker(ticket_id, step)
         if any(marker in text for text in self._comment_texts(key)):
             return self._ok("skipped", key, creates=0)
@@ -869,7 +933,42 @@ class TicketBoard:
         return self._ok(action, key, creates=0)
 
     def _cache_key(self) -> str:
-        return f"{self.site}|{self.project}"
+        key = f"{self.site}|{self.project}"
+        if self.visitor:
+            return f"{key}|{session_label(self.session_id)}"
+        return key
+
+    def _issue_labels(self, key: str) -> list[str] | None:
+        """Labels on the issue, or None when the issue cannot be read."""
+        if not key:
+            return None
+        try:
+            payload = self._transport.request("GET", f"/rest/api/3/issue/{key}?fields=labels", None)
+        except Exception:
+            return None
+        if not isinstance(payload, dict):
+            return None
+        labels = ((payload.get("fields") or {}).get("labels")) or []
+        return [str(item) for item in labels]
+
+    def _visitor_may_write(self, key: str) -> bool:
+        """Visitors may only change issues that carry inv-visitor and their session label."""
+        if not self.visitor:
+            return True
+        labels = self._issue_labels(key)
+        if not labels:
+            return False
+        return VISITOR_LABEL in labels and session_label(self.session_id) in labels
+
+    def _visitor_refused(self, key: str) -> dict[str, Any]:
+        return {
+            "ok": False,
+            "action": "skipped",
+            "key": key,
+            "creates": 0,
+            "error": "visitor-scope",
+            "url": self.browse(key),
+        }
 
     def _rate_limited(self, limit: int, *, scope: str) -> dict[str, Any]:
         return {
@@ -891,17 +990,31 @@ class TicketBoard:
         return len(self.search(jql))
 
     def _find_epic(self) -> str:
-        cached = _EPICS.get(self._cache_key()) or ""
-        if cached:
-            return cached
-        jql = (
-            f'project = {jql_project(self.project)} AND issuetype = Epic '
-            f'AND summary ~ "Manufacturer complaint tickets"'
-        )
+        if not self.visitor:
+            cached = _EPICS.get(self._cache_key()) or ""
+            if cached:
+                return cached
+        if self.visitor:
+            jql = (
+                f'project = {jql_project(self.project)} AND issuetype = Epic '
+                f'AND labels = "{VISITOR_LABEL}" AND labels = "{session_label(self.session_id)}"'
+            )
+        else:
+            jql = (
+                f'project = {jql_project(self.project)} AND issuetype = Epic '
+                f'AND summary ~ "Manufacturer complaint tickets"'
+            )
         for issue in self.search(jql):
-            summary = str((issue.get("fields") or {}).get("summary") or "")
+            fields = issue.get("fields") or {}
+            summary = str(fields.get("summary") or "")
+            labels = fields.get("labels") or []
             key = str(issue.get("key") or "")
-            if summary == EPIC_SUMMARY and key:
+            if not key:
+                continue
+            if self.visitor:
+                if VISITOR_LABEL in labels and session_label(self.session_id) in labels:
+                    return key
+            elif summary == EPIC_SUMMARY and VISITOR_LABEL not in labels:
                 _EPICS[self._cache_key()] = key
                 return key
         return ""
@@ -1071,7 +1184,12 @@ def seed_cases(settings: Settings, transport: Transport | None = None) -> list[d
     return results
 
 
-def cleanup_visitor_issues(board: TicketBoard, *, dry_run: bool = False) -> dict[str, Any]:
+def cleanup_visitor_issues(
+    board: TicketBoard,
+    *,
+    dry_run: bool = False,
+    max_delete: int = CLEANUP_DELETE_LIMIT,
+) -> dict[str, Any]:
     """Delete visitor issues older than 7 days. Issues without inv-visitor are skipped."""
     jql = visitor_cleanup_jql(board.project)
     found = board.search(jql)
@@ -1084,20 +1202,37 @@ def cleanup_visitor_issues(board: TicketBoard, *, dry_run: bool = False) -> dict
             continue
         labels = [str(item) for item in ((issue.get("fields") or {}).get("labels") or [])]
         key = str(issue.get("key") or "")
-        if VISITOR_LABEL not in labels or not key:
+        if (
+            not key
+            or VISITOR_LABEL not in labels
+            or CLEANED_LABEL in labels
+            or protected_issue(key)
+        ):
             if key:
                 skipped.append(key)
             continue
         matched.append(key)
-        if dry_run:
-            continue
-        removed = board.delete_issue(key)
-        if removed.get("ok"):
-            deleted.append(key)
-            continue
-        board.transition(key, "Done")
-        board.add_labels(key, [CLEANED_LABEL])
-        closed.append(key)
+    if len(matched) > max_delete:
+        return {
+            "ok": False,
+            "action": "aborted",
+            "jql": jql,
+            "matched": matched,
+            "deleted": [],
+            "closed": [],
+            "skipped": skipped,
+            "dry_run": dry_run,
+            "error": "delete-bound",
+        }
+    if not dry_run:
+        for key in matched:
+            removed = board.delete_issue(key)
+            if removed.get("ok"):
+                deleted.append(key)
+                continue
+            board.transition(key, "Done")
+            board.add_labels(key, [CLEANED_LABEL])
+            closed.append(key)
     return {
         "ok": True,
         "jql": jql,
