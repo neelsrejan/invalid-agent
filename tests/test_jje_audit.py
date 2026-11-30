@@ -191,10 +191,23 @@ def test_a_wrong_code_parenthetical_is_rewritten():
     fixed = correct_code_labels("INV-USR (no usable result)")
     assert fixed == "someone used it the wrong way (INV-USR)"
     swapped = correct_code_labels("no usable result (INV-USR)")
-    assert swapped == "no usable result (INV-NOR)"
+    assert swapped == "someone used it the wrong way (INV-USR)"
+    tied = "INV-MECH or INV-SW (tied at 4), INV-NOR (12%), INV-MECH (12)"
+    assert correct_code_labels(tied) == tied
     shown = gloss_once("INV-USR (no usable result)", set())
     assert "used it the wrong way" in shown
     assert "INV-USR (no usable result)" not in shown
+    tied_gloss = gloss_once(
+        "Roche needs INV-MECH and INV-NOR, Abbott Labs needs INV-MECH or INV-SW (tied at 4).",
+        set(),
+    )
+    assert "a mechanical problem (INV-MECH)" in tied_gloss
+    assert "a software abort (INV-SW)" in tied_gloss
+    assert "no usable result (INV-NOR)" in tied_gloss
+    assert "(tied at 4)" in tied_gloss
+    assert "INV-MECH or" not in tied_gloss
+    again = gloss_once("INV-MECH leads.", set())
+    assert "a mechanical problem (INV-MECH)" in again
 
 
 def test_week_one_does_not_say_a_later_weeks_finding():
@@ -256,3 +269,64 @@ def test_a_missing_problem_table_uses_the_cached_extract(monkeypatch, caplog):
     assert "cached JJE extract" in caplog.text
     assert "no product_problems" in caplog.text
     assert len(built) == 4221
+
+
+def test_week_three_chips_each_answer_their_own_row():
+    from invalid_agent.ui.audit import prompts_for
+    from invalid_agent.ui.weeks import chip_reply
+
+    view = _view(3)
+    facts = view["explore"]
+    prompts = prompts_for("responses", facts)
+    replies = [chip_reply(prompt, facts, "responses") for prompt in prompts]
+    assert len(replies) == 3
+    assert len(set(replies)) == 3
+    issue = facts["issues"][0]
+    cause, co_reported, companies = replies
+    assert issue["company"] in cause
+    assert issue["branch"] in cause
+    assert issue["code"] in cause
+    assert "is Machine" not in cause or "most likely" in cause
+    if issue["co_reported"]:
+        assert any(str(label) in co_reported for label in issue["co_reported"])
+    else:
+        assert "no other label" in co_reported
+    for name in ("Roche", "Abbott Labs", "Siemens"):
+        assert name in companies
+    assert "4221" not in cause
+    for reply in replies:
+        assert reply
+        assert "doesn't match" not in reply.casefold()
+
+
+def test_week_three_note_names_the_cause_once():
+    view = _view(3)
+    for issue in view["explore"]["issues"]:
+        text = str(issue["testimonial"])
+        assert str(issue["count"]) in text
+        assert text.count(str(issue["code"])) == 1
+        assert "(mechanical problem)" not in text
+        assert "reports (" not in text
+
+
+def test_roche_closeout_chip_uses_roches_projected_rate():
+    from invalid_agent.ui.audit import closeout_card
+    from invalid_agent.ui.weeks import chip_reply
+
+    view = _view(4)
+    facts = view["explore"]
+    roche = next(row for row in facts["closeouts"] if row["company"] == "Roche")
+    reply = chip_reply("does Roche's plan get under 1%", facts, "closeout")
+    projected = f"{float(roche['projected']) * 100:.2f}%"
+    assert projected in reply
+    assert "Roche" in reply
+    assert "Abbott" not in reply
+    assert "Siemens" not in reply
+    if roche["under"]:
+        assert "gets under 1%" in reply
+    else:
+        assert "stays over 1%" in reply
+    card = closeout_card(roche)
+    assert projected in card
+    assert "Roche" in card
+    assert ("gets under 1%" if roche["under"] else "stays over 1%") in card

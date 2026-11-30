@@ -190,67 +190,60 @@ def gloss_seen_for_banner(public: bool) -> set[str]:
 def correct_code_labels(text: str) -> str:
     """Pair each cause code with its own meaning.
 
-    A reply that says ``INV-USR (no usable result)`` is rewritten to the
-    phrase in ``CODE_PLAIN``. ``no usable result`` belongs to ``INV-NOR``.
+    The code is the data and the phrase is the gloss, so the code wins.
+    ``INV-USR (no usable result)`` and ``no usable result (INV-USR)`` both
+    become ``someone used it the wrong way (INV-USR)``. A parenthetical that
+    is not a code meaning, such as ``(tied at 4)`` or ``(12%)``, is left alone.
     """
+    meanings = {code_phrase(code).casefold() for code in CODE_PLAIN if code_phrase(code) != CODE_PLAIN[code]}
 
-    def repl(match: re.Match[str]) -> str:
+    def code_first(match: re.Match[str]) -> str:
         code = match.group(1).upper()
-        inner = match.group(2).strip()
-        if code not in CODE_PLAIN:
-            return match.group(0)
-        if re.fullmatch(r"[\d,]+", inner):
-            return match.group(0)
-        return CODE_PLAIN[code]
+        if code in CODE_PLAIN and match.group(2).strip().casefold() in meanings:
+            return CODE_PLAIN[code]
+        return match.group(0)
 
-    updated = re.sub(r"\b(INV-[A-Z0-9]+)\s*\(([^)]*)\)", repl, str(text or ""), flags=re.I)
-    phrases = []
-    for code in CODE_PLAIN:
-        phrase = code_phrase(code)
-        if phrase and phrase != CODE_PLAIN[code]:
-            phrases.append((phrase, code))
-    phrases.sort(key=lambda item: len(item[0]), reverse=True)
-    for phrase, code in phrases:
-        updated = re.sub(
-            rf"{re.escape(phrase)}\s*\(\s*INV-[A-Z0-9]+\s*\)",
-            CODE_PLAIN[code],
-            updated,
-            flags=re.I,
-        )
-    return updated
+    updated = re.sub(r"\b(INV-[A-Z0-9]+)\s*\(([^)]*)\)", code_first, str(text or ""), flags=re.I)
+    phrases = sorted(meanings, key=len, reverse=True)
+    if not phrases:
+        return updated
+
+    def phrase_first(match: re.Match[str]) -> str:
+        code = match.group(2).upper()
+        return CODE_PLAIN.get(code, match.group(0))
+
+    alternation = "|".join(re.escape(phrase) for phrase in phrases)
+    return re.sub(rf"({alternation})\s*\(\s*(INV-[A-Z0-9]+)\s*\)", phrase_first, updated, flags=re.I)
 
 
 def gloss_once(text: str, seen: set[str]) -> str:
-    """Explain each code and each short name the first time, then leave the short form.
+    """Explain each cause code the first time it appears in this block.
 
-    ``seen`` is the set of tokens already explained earlier on this page.
-    The call adds tokens it explains.
+    ``seen`` tracks short names such as MAUDE across the page. A cause code
+    is explained again in the next block, and every bare use in the sentence
+    that introduces it is explained. A tie count or a percent stays.
     """
     pieces = _sentences(correct_code_labels(text))
     if not pieces:
         return str(text or "")
-    return " ".join(_gloss_once_piece(piece, seen) for piece in pieces)
+    explained: set[str] = set()
+    return " ".join(_gloss_once_piece(piece, seen, explained) for piece in pieces)
 
 
-def _gloss_once_piece(sentence: str, seen: set[str]) -> str:
+def _gloss_once_piece(sentence: str, seen: set[str], explained: set[str]) -> str:
     updated = sentence
     for code, plain in CODE_PLAIN.items():
-        if code not in updated and plain not in updated:
+        if re.search(rf"\b{re.escape(code)}\b", updated) is None:
             continue
-        if code not in seen:
-            if plain.casefold() not in updated.casefold():
-                updated = re.sub(rf"\b{re.escape(code)}\b", plain, updated, count=1)
-            seen.add(code)
-        else:
-            updated = re.sub(re.escape(plain), code, updated, flags=re.I)
+        if code in explained:
+            continue
+        if plain.casefold() not in updated.casefold():
+            updated = re.sub(rf"\b{re.escape(code)}\b", plain, updated)
+        explained.add(code)
     shorts = (
         ("MAUDE", "the FDA's public database of device problem reports"),
         ("OOI", "machines that run many nucleic-acid tests at once"),
         ("JJE", "clinical chemistry analyzers"),
-        ("INV-MECH", "a mechanical problem"),
-        ("INV-NOR", "no usable result"),
-        ("INV-USR", "someone used it the wrong way"),
-        ("INV-SW", "a software abort"),
         ("5 Whys", "asking why five times"),
         ("fishbone", "possible causes sorted into groups"),
     )

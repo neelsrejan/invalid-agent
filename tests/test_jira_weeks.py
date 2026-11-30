@@ -422,5 +422,91 @@ def test_resolve_closes_a_session_issue_that_is_not_on_the_plan(monkeypatch):
         }
     )
     closed = board.close_session_issues()
-    assert any(row.get("key") == "INV-55" for row in closed)
+    moved = [row for row in closed if row.get("key") == "INV-55"]
+    assert len(moved) == 1
+    assert moved[0].get("url", "").endswith("/browse/INV-55")
+    assert "ticket_id" not in moved[0]
     assert site._by_key("INV-55")["status"] == "Done"
+    again = board.close_session_issues()
+    assert all(row.get("key") != "INV-55" for row in again)
+
+
+def test_plan_sync_labels_the_session_and_resolve_closes_those_issues(monkeypatch):
+    """A visitor plan task carries the session label, and resolve moves it to Done."""
+    from test_agile import AgileSite
+
+    class HighSite(AgileSite):
+        def __init__(self) -> None:
+            super().__init__()
+            self._n = 79
+
+    site = HighSite()
+    board = _visitor_board(monkeypatch, site, session_id="plan80")
+    plan = build_plan(ROOT, TOP, 3)
+    tasks = [task for task in plan["tasks"] if task["id"] in {"T9", "T10"}]
+    assert tasks[0]["status"] == "In Progress"
+    assert tasks[1]["status"] == "To Do"
+    sync_plan(
+        board,
+        case_id="openfda_jje",
+        tasks=tasks,
+        week=3,
+        review="review",
+        retro="retro",
+        creates_used=0,
+    )
+    label = session_label(board.session_id)
+    created = [issue for issue in site.issues if issue["key"] not in {f"INV-{n}" for n in range(1, 40)}]
+    assert created
+    assert all(int(issue["key"].split("-")[1]) >= 80 for issue in created)
+    for issue in created:
+        assert "inv-visitor" in issue["labels"], issue["key"]
+        assert label in issue["labels"], issue["key"]
+    in_progress = [issue for issue in created if issue["status"] == "In Progress"]
+    assert in_progress, "the week-3 plan task should be transitioned before resolve"
+    closed = board.close_session_issues()
+    closed_keys = {str(row.get("key") or "") for row in closed}
+    for issue in created:
+        assert site._by_key(issue["key"])["status"] == "Done"
+        assert issue["key"] in closed_keys
+
+
+def test_a_done_transition_retries_after_the_in_progress_hop(monkeypatch):
+    class HideDoneOnce(MemorySite):
+        def __init__(self) -> None:
+            super().__init__()
+            self.strict_done = True
+            self._hide = 0
+
+        def request(self, method, path, body=None):
+            response = super().request(method, path, body)
+            if method == "POST" and str(path).endswith("/transitions"):
+                key = self._key(path)
+                if self._by_key(key)["status"] == "In Progress":
+                    self._hide = 1
+            return response
+
+        def _transitions(self, key):
+            options = super()._transitions(key)
+            if self._hide and self._by_key(key)["status"] == "In Progress":
+                self._hide = 0
+                return [option for option in options if option["to"]["name"] != "Done"]
+            return options
+
+    site = HideDoneOnce()
+    board = _visitor_board(monkeypatch, site, session_id="hop80")
+    label = session_label(board.session_id)
+    site.issues.append(
+        {
+            "key": "INV-80",
+            "summary": "plan task",
+            "labels": ["inv-visitor", label, "inv-plan"],
+            "status": "To Do",
+            "type": "Task",
+            "fields": {"labels": ["inv-visitor", label]},
+        }
+    )
+    moved = board.transition("INV-80", "Done")
+    assert moved.get("action") == "transitioned"
+    assert moved.get("to") == "Done"
+    assert site._by_key("INV-80")["status"] == "Done"

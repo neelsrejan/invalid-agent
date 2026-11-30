@@ -176,6 +176,27 @@ def _fresh_app(monkeypatch, query: dict[str, str]):
     return app
 
 
+def test_the_ticket_page_file_button_shows_a_banner(monkeypatch):
+    from test_jira_board import MemorySite
+
+    _fresh_ledger()
+    try:
+        _set_jira(monkeypatch, passcode=None)
+        site = MemorySite()
+        _patch_jira_transport(monkeypatch, site)
+        _scenario, _frame, app = _boot(monkeypatch)
+        _set_jira(monkeypatch, passcode=None)
+        app = _click_key(app, "show-me")
+        app = _click_key(app, "ticket-action-W1-roche")
+        app = _click_key(app, "jira-ticket-W1-roche")
+        links = app.session_state.get("jira_notice_links") or []
+        assert any(str(key).startswith("INV-") for key, _url in links)
+        assert "Created" in _success_text(app)
+        assert "session" not in app.session_state.get("jira_keys", {})
+    finally:
+        _fresh_ledger()
+
+
 def test_ticket_button_then_back_keeps_week_progress(monkeypatch):
     _scenario, _frame, app = _boot(monkeypatch)
     app = _click_key(app, "show-me")
@@ -537,7 +558,7 @@ def test_owner_passcode_unlocks_file_all_and_a_second_click_posts_nothing(monkey
     app = _click_key(app, "jira-file-all")
     assert not app.exception, app.exception
     notice = str(app.session_state.get("jira_notice") or "")
-    assert "Jira updated" in notice
+    assert "Created" in notice
     assert "Jira activity" in _visible(app)
     activity = app.session_state.get("jira_activity") or []
     keys = {str(row["key"]) for row in activity}
@@ -551,7 +572,7 @@ def test_owner_passcode_unlocks_file_all_and_a_second_click_posts_nothing(monkey
     app = _click_key(app, "jira-file-all")
     assert not app.exception, app.exception
     assert len(site.posts("/rest/api/3/issue")) == before
-    assert "Jira already up to date" in str(app.session_state.get("jira_notice") or "")
+    assert "Already in Jira" in str(app.session_state.get("jira_notice") or "")
 
 
 def test_a_rerun_does_not_read_jira_status(monkeypatch):
@@ -664,6 +685,14 @@ def test_sync_plan_banner_names_a_key_and_clears_on_the_next_week(monkeypatch):
     from test_jira_board import MemorySite
 
     assert JIRA_SPINNER == "Sending to Jira..."
+    from app.streamlit_app import _progress_label
+    from invalid_agent.ui.chrome import INK, accent_css
+
+    assert _progress_label(3, 10) == "Sending to Jira (3 of 10)..."
+    css = accent_css()
+    assert "font-size: 1rem" in css
+    assert INK in css
+    assert "#1C2830" in css
     _fresh_ledger()
     try:
         _set_jira(monkeypatch, passcode=None)
@@ -675,9 +704,24 @@ def test_sync_plan_banner_names_a_key_and_clears_on_the_next_week(monkeypatch):
         assert not app.exception, app.exception
         assert "NaT" not in _visible(app)
         assert "Click Show me first" in _visible(app)
+        app.session_state["jira_busy"] = "plan"
+        app.session_state["jira_job"] = ""
+        app.run()
+        held = next(item for item in app.button if item.key == "jira-sync-plan")
+        assert held.disabled is True
+        app.session_state["jira_busy"] = ""
+        app.run()
         app = _click_key(app, "jira-sync-plan")
         banner = _success_text(app)
-        assert "INV-" in banner
+        assert "Created" in banner or "Updated" in banner or "Already in Jira" in banner
+        links = app.session_state.get("jira_notice_links") or []
+        assert any(str(key).startswith("INV-") for key, _url in links)
+        app = _click_key(app, "jira-sync-plan")
+        again = _success_text(app)
+        assert again.strip()
+        assert "Already in Jira" in again or "Created" in again or "Updated" in again
+        button = next(item for item in app.button if item.key == "jira-sync-plan")
+        assert button.disabled is False
         assert app.session_state["jira_notice_week"] == 1
         assert app.session_state["jira_notice_source"] == "plan"
         app.session_state["unlocked_week"] = 2
@@ -759,8 +803,25 @@ def test_show_me_does_not_file_and_resolve_closes_the_session_issue(monkeypatch)
         app.run()
         assert not app.exception, app.exception
         assert "On this page:" in _visible(app)
+        app.session_state["open_items"] = list(app.session_state.get("open_items") or [])
+        app.session_state["open_items"].append(
+            {
+                "id": "W1-roche",
+                "week": 1,
+                "kind": "ticket",
+                "text": "Roche ticket from week 1",
+                "status": "open",
+            }
+        )
+        scenario_id = str(app.session_state.get("scenario_id") or "")
+        app.session_state["jira_keys"][f"{scenario_id}:W1-roche"] = "INV-55"
         app = _click_key(app, "jira-resolve")
         assert site._by_key("INV-55")["status"] == "Done"
-        assert "INV-55" in _success_text(app)
+        links = app.session_state.get("jira_notice_links") or []
+        assert any(key == "INV-55" for key, _url in links)
+        assert "Roche ticket from week 1" not in _visible(app)
+        app.session_state["finished"] = True
+        app.run()
+        assert "Roche ticket from week 1" not in _visible(app)
     finally:
         _fresh_ledger()

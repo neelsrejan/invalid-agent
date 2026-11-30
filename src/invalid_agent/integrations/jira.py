@@ -538,6 +538,10 @@ class TicketBoard:
                     f"/rest/api/3/issue/{key}/transitions",
                     {"transition": {"id": via}},
                 )
+                moved = self._transition(key, status_name, hop=False)
+                if moved.get("action") != "error":
+                    return moved
+                # The first hop can land on In Progress before Done is offered.
                 return self._transition(key, status_name, hop=False)
         if not chosen:
             return {"ok": False, "action": "error", "key": key, "error": "NoTransition"}
@@ -979,24 +983,42 @@ class TicketBoard:
             "url": self.browse(key),
         }
 
-    def close_session_issues(self) -> list[dict[str, Any]]:
+    def close_session_issues(
+        self,
+        *,
+        skip_keys: set[str] | None = None,
+        on_progress: Any | None = None,
+    ) -> list[dict[str, Any]]:
         """Move every issue this visitor session created to Done.
 
         Resolve uses this so a ticket filed earlier in the walk, including one
-        that is not on the company or cause list, is not left open.
+        that is not on the company or cause list, is not left open. The search
+        already required the session label. A payload that omits ``labels``
+        still counts. ``skip_keys`` are issues this same resolve already moved.
         """
         label = session_label(self.session_id)
         if not self.visitor or not label:
             return []
         jql = f'project = {jql_project(self.project)} AND labels = "{label}"'
-        results: list[dict[str, Any]] = []
+        skip = {str(key) for key in (skip_keys or set()) if key}
+        pending: list[str] = []
         for issue in self.search(jql):
             key = str(issue.get("key") or "")
-            labels = (issue.get("fields") or {}).get("labels") or []
-            if not key or label not in labels or protected_issue(key):
+            labels = (issue.get("fields") or {}).get("labels")
+            if not key or key in skip or protected_issue(key):
                 continue
+            if isinstance(labels, list) and labels and label not in [str(item) for item in labels]:
+                continue
+            pending.append(key)
+        results: list[dict[str, Any]] = []
+        total = len(pending)
+        for index, key in enumerate(pending, start=1):
+            if on_progress:
+                on_progress(index, total)
             moved = self.transition(key, "Done")
-            moved["ticket_id"] = "session"
+            if moved.get("action") in {"already", "skipped"}:
+                continue
+            moved.setdefault("url", self.browse(key))
             results.append(moved)
         return results
 
