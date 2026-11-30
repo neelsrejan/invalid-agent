@@ -647,4 +647,120 @@ def test_plan_status_does_not_follow_the_next_case(monkeypatch):
     later = _visible(app)
     assert "AlphaOnly" not in later
     assert "week 4 from Jira" not in later
-    assert "The source is plan." in later
+
+
+def _success_text(app) -> str:
+    return " ".join(str(getattr(item, "value", "") or "") for item in getattr(app, "success", []))
+
+
+def _fresh_ledger() -> None:
+    path = ROOT / "out" / "jira_write_ledger.json"
+    if path.exists():
+        path.unlink()
+
+
+def test_sync_plan_banner_names_a_key_and_clears_on_the_next_week(monkeypatch):
+    from app.streamlit_app import JIRA_SPINNER
+    from test_jira_board import MemorySite
+
+    assert JIRA_SPINNER == "Sending to Jira..."
+    _fresh_ledger()
+    try:
+        _set_jira(monkeypatch, passcode=None)
+        site = MemorySite()
+        _patch_jira_transport(monkeypatch, site)
+        _scenario, _frame, app = _boot(monkeypatch)
+        _set_jira(monkeypatch, passcode=None)
+        app.run()
+        assert not app.exception, app.exception
+        assert "NaT" not in _visible(app)
+        assert "Click Show me first" in _visible(app)
+        app = _click_key(app, "jira-sync-plan")
+        banner = _success_text(app)
+        assert "INV-" in banner
+        assert app.session_state["jira_notice_week"] == 1
+        assert app.session_state["jira_notice_source"] == "plan"
+        app.session_state["unlocked_week"] = 2
+        app.session_state["story_week"] = 2
+        app.run()
+        assert not app.exception, app.exception
+        assert "INV-" not in _success_text(app)
+        assert not str(app.session_state.get("jira_notice") or "").strip()
+    finally:
+        _fresh_ledger()
+
+
+def test_week_two_chip_answers_roche_with_mech_and_nor(monkeypatch):
+    _scenario, _frame, app = _boot(monkeypatch)
+    app.session_state["unlocked_week"] = 2
+    app.session_state["story_week"] = 2
+    app.run()
+    assert not app.exception, app.exception
+    matches = [button for button in app.button if "which causes bring" in str(button.label).casefold()]
+    assert matches, [(button.key, button.label) for button in app.button]
+    matches[0].click()
+    app.run()
+    assert not app.exception, app.exception
+    visible = _visible(app)
+    assert "doesn't match" not in visible.casefold()
+    assert "INV-MECH" in visible
+    assert "INV-NOR" in visible
+    assert "INV-USR (no usable result)" not in visible
+
+
+def test_a_garbled_code_reply_is_shown_with_the_right_meaning(monkeypatch):
+    _scenario, _frame, app = _boot(monkeypatch)
+    app.session_state["unlocked_week"] = 2
+    app.session_state["story_week"] = 2
+    app.session_state["last_reply"] = {
+        "week": 2,
+        "beat": "pareto",
+        "user_text": "typed",
+        "text": "The note says INV-USR (no usable result).",
+    }
+    app.run()
+    assert not app.exception, app.exception
+    visible = _visible(app)
+    assert "used it the wrong way" in visible
+    assert "INV-USR (no usable result)" not in visible
+
+
+def test_show_me_does_not_file_and_resolve_closes_the_session_issue(monkeypatch):
+    from invalid_agent.integrations.jira import session_label
+    from test_jira_board import MemorySite
+
+    _fresh_ledger()
+    try:
+        _set_jira(monkeypatch, passcode=None)
+        site = MemorySite()
+        _patch_jira_transport(monkeypatch, site)
+        _scenario, _frame, app = _boot(monkeypatch)
+        _set_jira(monkeypatch, passcode=None)
+        app.session_state["unlocked_week"] = 3
+        app.session_state["story_week"] = 3
+        app.run()
+        assert not app.exception, app.exception
+        before = len(site.posts("/rest/api/3/issue"))
+        app = _click_key(app, "show-me")
+        assert len(site.posts("/rest/api/3/issue")) == before
+        label = session_label(str(app.session_state["jira_session_id"]))
+        site.issues.append(
+            {
+                "key": "INV-55",
+                "summary": "side effect",
+                "labels": ["inv-visitor", label],
+                "status": "To Do",
+                "type": "Task",
+                "fields": {"labels": ["inv-visitor", label], "summary": "side effect"},
+            }
+        )
+        app.session_state["unlocked_week"] = 4
+        app.session_state["story_week"] = 4
+        app.run()
+        assert not app.exception, app.exception
+        assert "On this page:" in _visible(app)
+        app = _click_key(app, "jira-resolve")
+        assert site._by_key("INV-55")["status"] == "Done"
+        assert "INV-55" in _success_text(app)
+    finally:
+        _fresh_ledger()

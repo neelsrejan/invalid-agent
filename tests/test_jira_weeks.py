@@ -2,11 +2,14 @@
 
 from invalid_agent.artifacts.controls import go_no_go
 from invalid_agent.integrations.agile import close_remaining, sync_plan, week_notes
+import pytest
+
 from invalid_agent.integrations.jira import (
     SESSION_WRITE_LIMIT,
     TicketBoard,
     cleanup_visitor_issues,
     main,
+    session_label,
     visitor_cleanup_jql,
 )
 from invalid_agent.nodes.planner import build_plan, build_risks
@@ -360,3 +363,64 @@ def test_two_visitors_each_finish_their_own_four_week_walk(monkeypatch):
     assert "inv-session-bbb" in site._by_key(epic_b)["labels"]
     assert any("final-recommendation" in text for text in site.comments.get(epic_a, []))
     assert any("final-recommendation" in text for text in site.comments.get(epic_b, []))
+
+
+def test_the_owner_does_not_reuse_a_visitor_ticket(monkeypatch):
+    site = MemorySite()
+    visitor = _visitor_board(monkeypatch, site, session_id="aaaa1111")
+    theirs = visitor.file_ticket(ticket_id="W1-roche", case_id="openfda_jje", summary="s", description="d", creates_used=0)
+    owner = _visitor_board(monkeypatch, site, owner=True)
+    mine = owner.file_ticket(ticket_id="W1-roche", case_id="openfda_jje", summary="s", description="d", creates_used=0)
+    assert mine["action"] == "created"
+    assert mine["key"] != theirs["key"]
+    assert "inv-visitor" not in site._by_key(mine["key"])["labels"]
+    again = owner.file_ticket(ticket_id="W1-roche", case_id="openfda_jje", summary="s", description="d", creates_used=0)
+    assert again["action"] == "reused"
+    assert again["key"] == mine["key"]
+
+
+def test_aborted_cleanup_exits_with_status_1(monkeypatch, capsys):
+    monkeypatch.setattr(
+        "invalid_agent.integrations.jira.cleanup_visitor_issues",
+        lambda _board: {"ok": False, "error": "delete-bound", "action": "aborted"},
+    )
+    monkeypatch.setattr("invalid_agent.config.load_settings", lambda: _settings(monkeypatch))
+    with pytest.raises(SystemExit) as raised:
+        main(["cleanup"])
+    assert raised.value.code == 1
+    assert "delete-bound" in capsys.readouterr().out
+
+
+def test_an_empty_session_id_is_not_a_shared_label(monkeypatch):
+    site = MemorySite()
+    first = _visitor_board(monkeypatch, site, session_id="")
+    second = _visitor_board(monkeypatch, site, session_id="")
+    assert session_label("") == ""
+    assert first.session_id and second.session_id
+    assert first.session_id != second.session_id
+    assert session_label(first.session_id) != "inv-session-session"
+    filed = first.file_ticket(ticket_id="W1-roche", case_id="openfda_jje", summary="s", description="d", creates_used=0)
+    labels = site._by_key(filed["key"])["labels"]
+    assert "inv-visitor" in labels
+    assert session_label(first.session_id) in labels
+    assert "inv-session-session" not in labels
+
+
+def test_resolve_closes_a_session_issue_that_is_not_on_the_plan(monkeypatch):
+    site = MemorySite()
+    board = _visitor_board(monkeypatch, site, session_id="cccc2222")
+    board.file_ticket(ticket_id="W3-extra", case_id="openfda_jje", summary="s", description="d", creates_used=0)
+    label = session_label(board.session_id)
+    site.issues.append(
+        {
+            "key": "INV-55",
+            "summary": "side effect",
+            "labels": ["inv-visitor", label],
+            "status": "To Do",
+            "type": "Task",
+            "fields": {"labels": ["inv-visitor", label], "summary": "side effect"},
+        }
+    )
+    closed = board.close_session_issues()
+    assert any(row.get("key") == "INV-55" for row in closed)
+    assert site._by_key("INV-55")["status"] == "Done"

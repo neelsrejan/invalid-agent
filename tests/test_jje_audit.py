@@ -168,6 +168,35 @@ def test_goal_claims_reject_wrong_companies_codes_branches_and_numbers():
             assert reply["confirmed"] is False, (step, text)
 
 
+def test_the_roche_cause_chip_names_mech_and_nor():
+    view = _view(2)
+    reply = respond(
+        "which causes bring Roche under 1%",
+        view,
+        "pareto",
+        ticket_key="Your ticket 1",
+        flag_key="Flag 1",
+    )
+    text = reply["text"]
+    assert "doesn't match" not in text.casefold()
+    assert "INV-MECH" in text
+    assert "INV-NOR" in text
+    assert "no usable result (INV-USR)" not in text
+    assert reply["confirmed"] is False
+
+
+def test_a_wrong_code_parenthetical_is_rewritten():
+    from invalid_agent.ui.plain import correct_code_labels, gloss_once
+
+    fixed = correct_code_labels("INV-USR (no usable result)")
+    assert fixed == "someone used it the wrong way (INV-USR)"
+    swapped = correct_code_labels("no usable result (INV-USR)")
+    assert swapped == "no usable result (INV-NOR)"
+    shown = gloss_once("INV-USR (no usable result)", set())
+    assert "used it the wrong way" in shown
+    assert "INV-USR (no usable result)" not in shown
+
+
 def test_week_one_does_not_say_a_later_weeks_finding():
     view = _view(1)
     for text in ("which causes bring Roche under 1%", "what is the projected invalid share after the fix"):

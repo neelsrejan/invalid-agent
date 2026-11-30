@@ -63,10 +63,56 @@ class WeekVerdict:
     companies: tuple[str, ...]
 
 
+def _named_bundle(message: str, facts: dict[str, Any]) -> dict[str, Any] | None:
+    lowered = " ".join(str(message or "").casefold().split())
+    for bundle in facts.get("cause_sets") or []:
+        name = str(bundle.get("name") or "")
+        if name and name.casefold() in lowered:
+            return bundle
+    return None
+
+
+def chip_reply(message: str, facts: dict[str, Any], step_id: str) -> str | None:
+    """Answer a suggested chip from the table. A chip never gets the mismatch line."""
+    from invalid_agent.ui.audit import prompts_for
+    from invalid_agent.ui.plain import code_phrase
+
+    cleaned = " ".join(str(message or "").casefold().split()).rstrip("?.")
+    known = {" ".join(prompt.casefold().split()).rstrip("?.") for prompt in prompts_for(step_id, facts)}
+    if cleaned not in known:
+        return None
+    bundle = _named_bundle(cleaned, facts)
+    if bundle and "under 1" in cleaned and "cause" in cleaned:
+        parts = [
+            f"{cause['code']} ({code_phrase(str(cause['code']))})"
+            for cause in bundle.get("causes") or []
+        ]
+        if parts:
+            return f"{bundle['name']} needs {' and '.join(parts)} to get under 1%."
+    if bundle and "biggest invalid" in cleaned:
+        rows = list(bundle.get("pareto") or [])
+        if rows:
+            top = rows[0]
+            code = str(top.get("code") or "")
+            return (
+                f"The biggest invalid category for {bundle['name']} is "
+                f"{code} ({code_phrase(code)}), {int(top.get('count') or 0)} reports."
+            )
+    if "how many" in cleaned and ("complaint" in cleaned or "report" in cleaned or "dataset" in cleaned):
+        from invalid_agent.ui.explore import total_answer
+
+        return total_answer(facts)
+    _finding, sentence = show_me_fact({"explore": facts}, step_id)
+    return sentence or "The table did not load."
+
+
 def judge_week(message: str, view: dict[str, Any], client: Any | None, step_id: str) -> WeekVerdict:
     facts = view.get("explore") or {}
     if step_id not in {"pareto", "responses", "closeout"}:
         return _python(message, facts, step_id, "no week")
+    canned = chip_reply(message, facts, step_id)
+    if canned:
+        return WeekVerdict(canned, False, "chip", ())
     if client is None:
         return _python(message, facts, step_id, "no model")
     raw = _complete(client, message, facts, step_id)

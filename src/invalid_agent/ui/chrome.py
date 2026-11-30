@@ -85,5 +85,10 @@ def accent_css() -> str:
   padding-bottom: 6rem !important;
   max-width: 980px;
 }}
+[data-testid="stCaptionContainer"] p,
+[data-testid="stCaptionContainer"] span,
+.stCaption, .stCaption p {{
+  color: {INK} !important;
+}}
 </style>
 """

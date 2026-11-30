@@ -30,9 +30,12 @@ _OWNERS = {
 def _frame(plan: dict) -> pd.DataFrame:
     rows = []
     for task in plan["tasks"]:
+        name = str(task["name"])
+        if "5 Whys" in name and "asking why five times" not in name.casefold():
+            name = name.replace("5 Whys", "5 Whys (asking why five times)")
         rows.append(
             {
-                "task": f"{task['id']}  {task['name']}",
+                "task": f"{task['id']}  {name}",
                 "owner": task["owner"],
                 "start": task["start"],
                 "end": task["end"],
@@ -57,6 +60,7 @@ def gantt_figure(plan: dict):
         color_discrete_map=_OWNERS,
         title=title,
     )
+    figure.update_xaxes(tickformat="%b %d, %Y")
     figure.update_yaxes(autorange="reversed")
     figure.update_layout(margin={"l": 20, "r": 20, "t": 60, "b": 20}, height=max(360, 36 * len(frame)))
     return figure

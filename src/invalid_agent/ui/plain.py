@@ -58,6 +58,7 @@ _INLINE: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bIVD\b", re.I), "a lab test run on a sample"),
     (re.compile(r"\b6M\b"), "six cause groups"),
     (re.compile(r"\bfishbone\b", re.I), "possible causes sorted into groups"),
+    (re.compile(r"\b5 Whys\b", re.I), "asking why five times"),
     (re.compile(r"\bcontainment\b", re.I), "stopping the bad units"),
     (re.compile(r"\bWilson\b", re.I), "likely range"),
 )
@@ -186,13 +187,46 @@ def gloss_seen_for_banner(public: bool) -> set[str]:
     return set()
 
 
+def correct_code_labels(text: str) -> str:
+    """Pair each cause code with its own meaning.
+
+    A reply that says ``INV-USR (no usable result)`` is rewritten to the
+    phrase in ``CODE_PLAIN``. ``no usable result`` belongs to ``INV-NOR``.
+    """
+
+    def repl(match: re.Match[str]) -> str:
+        code = match.group(1).upper()
+        inner = match.group(2).strip()
+        if code not in CODE_PLAIN:
+            return match.group(0)
+        if re.fullmatch(r"[\d,]+", inner):
+            return match.group(0)
+        return CODE_PLAIN[code]
+
+    updated = re.sub(r"\b(INV-[A-Z0-9]+)\s*\(([^)]*)\)", repl, str(text or ""), flags=re.I)
+    phrases = []
+    for code in CODE_PLAIN:
+        phrase = code_phrase(code)
+        if phrase and phrase != CODE_PLAIN[code]:
+            phrases.append((phrase, code))
+    phrases.sort(key=lambda item: len(item[0]), reverse=True)
+    for phrase, code in phrases:
+        updated = re.sub(
+            rf"{re.escape(phrase)}\s*\(\s*INV-[A-Z0-9]+\s*\)",
+            CODE_PLAIN[code],
+            updated,
+            flags=re.I,
+        )
+    return updated
+
+
 def gloss_once(text: str, seen: set[str]) -> str:
     """Explain each code and each short name the first time, then leave the short form.
 
     ``seen`` is the set of tokens already explained earlier on this page.
     The call adds tokens it explains.
     """
-    pieces = _sentences(text)
+    pieces = _sentences(correct_code_labels(text))
     if not pieces:
         return str(text or "")
     return " ".join(_gloss_once_piece(piece, seen) for piece in pieces)
@@ -214,6 +248,11 @@ def _gloss_once_piece(sentence: str, seen: set[str]) -> str:
         ("OOI", "machines that run many nucleic-acid tests at once"),
         ("JJE", "clinical chemistry analyzers"),
         ("INV-MECH", "a mechanical problem"),
+        ("INV-NOR", "no usable result"),
+        ("INV-USR", "someone used it the wrong way"),
+        ("INV-SW", "a software abort"),
+        ("5 Whys", "asking why five times"),
+        ("fishbone", "possible causes sorted into groups"),
     )
     for token, gloss in shorts:
         if re.search(rf"\b{re.escape(token)}\b", updated) is None:
