@@ -95,6 +95,41 @@ def sync_plan(
     return results
 
 
+def close_remaining(
+    board: Any,
+    *,
+    tasks: list[dict[str, Any]],
+    keys_by_id: dict[str, str],
+    epic_key: str,
+    recommendation: str,
+    week: int,
+) -> list[dict[str, Any]]:
+    """Mark every plan task Done, post the recommendation, and close the epic.
+
+    A ticket already at Done is left there. The rank guard refuses a downward move.
+    """
+    results: list[dict[str, Any]] = []
+    for task in tasks:
+        task_id = str(task.get("id") or "")
+        key = str(keys_by_id.get(task_id) or "")
+        if not key:
+            continue
+        moved = _transition(board, key, "Done")
+        moved["ticket_id"] = f"plan-{task_id}"
+        results.append(moved)
+    if epic_key:
+        posted = board.sync_step(
+            ticket_id=f"plan-week-{int(week)}",
+            key=epic_key,
+            step="final-recommendation",
+            body=recommendation,
+            status="Done",
+        )
+        posted["ticket_id"] = f"plan-week-{int(week)}"
+        results.append(posted)
+    return results
+
+
 def _transition(board: Any, key: str, status_name: str) -> dict[str, Any]:
     try:
         moved = board.transition(key, status_name)

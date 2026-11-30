@@ -204,6 +204,13 @@ EPIC_SUMMARY = "Manufacturer complaint tickets (independent review)"
 COMPLAINT_LABEL = "manufacturer-complaint"
 CREATE_LIMIT = 25
 DAILY_CREATE_LIMIT = 25
+# One four-week walk is more than 40 HTTP writes. 120 stops a runaway session
+# without blocking the story. The daily cap is shared by every visitor.
+SESSION_WRITE_LIMIT = 120
+DAILY_WRITE_LIMIT = 300
+VISITOR_LABEL = "inv-visitor"
+CLEANED_LABEL = "inv-cleaned"
+CLEANUP_AGE = "-7d"
 _STATUS_RANK = {"to do": 0, "in progress": 1, "done": 2}
 
 _FIELD_MAPS: dict[str, dict[str, str]] = {}
@@ -242,6 +249,72 @@ def jql_project(project: str) -> str:
     return re.sub(r"[^A-Za-z0-9]+", "", str(project or "")) or "INV"
 
 
+def visitor_cleanup_jql(project: str = "INV") -> str:
+    """Only visitor issues older than 7 days. Owner tickets are not in this query."""
+    return f"project = {jql_project(project)} AND labels = {VISITOR_LABEL} AND created <= {CLEANUP_AGE}"
+
+
+def session_label(session_id: str) -> str:
+    safe = "".join(ch for ch in str(session_id or "") if ch.isalnum())[:16] or "session"
+    return f"inv-session-{safe}"
+
+
+def visitor_comment_marker(session_id: str) -> str:
+    return f"[inv-visitor:{session_label(session_id)}]"
+
+
+class WriteCapReached(Exception):
+    def __init__(self, result: dict[str, Any]) -> None:
+        self.result = result
+
+
+class DailyWriteLedger:
+    """Site-wide write count for one UTC date, plus the last visitor cleanup time."""
+
+    def __init__(self, path: Path | None, today: str, limit: int = DAILY_WRITE_LIMIT) -> None:
+        self.path = path
+        self.today = today
+        self.limit = limit
+        self.count = 0
+        self.cleanup_at = 0.0
+        self._load()
+
+    def _load(self) -> None:
+        if self.path is None or not self.path.is_file():
+            return
+        try:
+            payload = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return
+        if str(payload.get("date") or "") != self.today:
+            return
+        self.count = int(payload.get("writes") or 0)
+        self.cleanup_at = float(payload.get("cleanup_at") or 0)
+
+    def _save(self) -> None:
+        if self.path is None:
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(
+            json.dumps({"date": self.today, "writes": self.count, "cleanup_at": self.cleanup_at}),
+            encoding="utf-8",
+        )
+
+    def allow(self) -> bool:
+        return self.count < self.limit
+
+    def add(self) -> None:
+        self.count += 1
+        self._save()
+
+    def cleanup_due(self, now: float, interval: float = 3600) -> bool:
+        return now - self.cleanup_at >= interval
+
+    def mark_cleanup(self, now: float) -> None:
+        self.cleanup_at = now
+        self._save()
+
+
 def owner_passcode_matches(entered: str, expected: str) -> bool:
     """Compare UTF-8 passcodes without leaking length through timing."""
     if not expected:
@@ -273,6 +346,25 @@ def _adf_text(node: Any) -> str:
     return ""
 
 
+class _MeteredTransport:
+    """Count POST, PUT, and DELETE. Search is a POST and does not count."""
+
+    def __init__(self, inner: Transport, board: TicketBoard) -> None:
+        self._inner = inner
+        self._board = board
+
+    def request(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        writing = str(method or "").upper() in {"POST", "PUT", "DELETE"} and "/search/jql" not in str(path or "")
+        if writing:
+            blocked = self._board._write_block()
+            if blocked is not None:
+                raise WriteCapReached(blocked)
+        result = self._inner.request(method, path, body)
+        if writing:
+            self._board._write_commit()
+        return result
+
+
 class TicketBoard:
     """Jira Cloud REST v3 board for the guided-week tickets.
 
@@ -288,16 +380,49 @@ class TicketBoard:
         transport: Transport | None = None,
         create_limit: int = CREATE_LIMIT,
         daily_limit: int = DAILY_CREATE_LIMIT,
+        *,
+        owner: bool = False,
+        visitor: bool = False,
+        session_id: str = "",
+        session_writes: int = 0,
+        session_write_limit: int = SESSION_WRITE_LIMIT,
+        daily_write_limit: int = DAILY_WRITE_LIMIT,
+        ledger: DailyWriteLedger | None = None,
     ) -> None:
         self.project = settings.jira_project_key or "INV"
         self.site = (settings.jira_base_url or "").rstrip("/")
         self.create_limit = create_limit
         self.daily_limit = daily_limit
+        self.owner = owner
+        self.visitor = visitor and not owner
+        self.session_id = session_id
+        self.session_writes = int(session_writes)
+        self.session_write_limit = session_write_limit
+        self.daily_write_limit = daily_write_limit
+        self.ledger = ledger
         self._email = settings.jira_email
         self._token = settings.jira_api_token
-        self._transport = transport or HttpxTransport(self.site, self._email, self._token)
+        raw = transport or HttpxTransport(self.site, self._email, self._token)
+        self._transport = _MeteredTransport(raw, self)
         self._fields: dict[str, str] | None = None
         self._relates: str = ""
+
+    def _write_block(self) -> dict[str, Any] | None:
+        if self.owner:
+            return None
+        if self.session_writes >= self.session_write_limit:
+            return self._rate_limited(self.session_write_limit, scope="session-writes")
+        if self.ledger is not None and not self.ledger.allow():
+            limited = self._rate_limited(self.ledger.limit, scope="daily-writes")
+            return limited
+        return None
+
+    def _write_commit(self) -> None:
+        if self.owner:
+            return
+        self.session_writes += 1
+        if self.ledger is not None:
+            self.ledger.add()
 
     def __repr__(self) -> str:
         return f"TicketBoard(project={self.project!r}, site={self.site!r})"
@@ -327,7 +452,19 @@ class TicketBoard:
 
     def transition(self, key: str, status_name: str) -> dict[str, Any]:
         """Move to ``status_name`` using a transition id returned by the site."""
-        return self._transition(key, status_name, hop=True)
+        try:
+            return self._transition(key, status_name, hop=True)
+        except WriteCapReached as cap:
+            return cap.result
+
+    def delete_issue(self, key: str) -> dict[str, Any]:
+        try:
+            self._transport.request("DELETE", f"/rest/api/3/issue/{key}", None)
+            return self._ok("deleted", key, creates=0)
+        except WriteCapReached as cap:
+            return cap.result
+        except Exception as exc:
+            return self._failure(exc, key=key)
 
     def _transition(self, key: str, status_name: str, *, hop: bool) -> dict[str, Any]:
         current = self._transport.request("GET", f"/rest/api/3/issue/{key}?fields=status", None)
@@ -365,6 +502,8 @@ class TicketBoard:
         """Relate two issues. A second call for the same pair does not post."""
         try:
             return self._link(left, right)
+        except WriteCapReached as cap:
+            return cap.result
         except Exception as exc:
             return self._failure(exc, key=left)
 
@@ -419,8 +558,10 @@ class TicketBoard:
                 summary=summary,
                 description=description,
                 creates_used=creates_used,
-                extra_labels=extra_labels or [],
-            )
+            extra_labels=extra_labels or [],
+        )
+        except WriteCapReached as cap:
+            return cap.result
         except Exception as exc:
             return self._failure(exc)
 
@@ -442,8 +583,10 @@ class TicketBoard:
                 step=step,
                 body=body,
                 status=status,
-                labels=labels or [],
-            )
+            labels=labels or [],
+        )
+        except WriteCapReached as cap:
+            return cap.result
         except Exception as exc:
             return self._failure(exc, key=key)
 
@@ -451,6 +594,8 @@ class TicketBoard:
         """Set story points on the discovered field, or the property and a points-N label."""
         try:
             return self._ensure_points(key, int(points))
+        except WriteCapReached as cap:
+            return cap.result
         except Exception as exc:
             return self._failure(exc, key=key)
 
@@ -468,6 +613,8 @@ class TicketBoard:
         """Assign keys to the investigation sprint when the Agile API allows it."""
         try:
             return self._ensure_sprint(keys, creates_used=creates_used)
+        except WriteCapReached as cap:
+            return cap.result
         except Exception as exc:
             failed = self._failure(exc)
             failed["supported"] = False
@@ -672,11 +819,14 @@ class TicketBoard:
                 return self._failure(RuntimeError("Jira returned no issue key"))
             creates += 1
             _EPICS[self._cache_key()] = epic_key
+        labels = [COMPLAINT_LABEL, label, *extra_labels]
+        if self.visitor:
+            labels.extend([VISITOR_LABEL, session_label(self.session_id)])
         fields: dict[str, Any] = {
             "project": {"key": self.project},
             "summary": summary[:255],
             "issuetype": {"name": "Task"},
-            "labels": [COMPLAINT_LABEL, label, *extra_labels],
+            "labels": labels,
             "description": _adf_lines(description),
         }
         fields.update(self._epic_link(epic_key))
@@ -711,6 +861,9 @@ class TicketBoard:
         if labels:
             self.add_labels(key, labels)
         text = body.strip()
+        if self.visitor:
+            stamp = visitor_comment_marker(self.session_id)
+            text = f"{text}\n{stamp}" if text else stamp
         self.comment(key, f"{text}\n{marker}" if text else marker)
         action = "commented" if not moved else f"commented and moved to {moved}"
         return self._ok(action, key, creates=0)
@@ -754,11 +907,14 @@ class TicketBoard:
         return ""
 
     def _create_epic(self) -> str:
+        labels = [COMPLAINT_LABEL]
+        if self.visitor:
+            labels.extend([VISITOR_LABEL, session_label(self.session_id)])
         fields: dict[str, Any] = {
             "project": {"key": self.project},
             "summary": EPIC_SUMMARY,
             "issuetype": {"name": "Epic"},
-            "labels": [COMPLAINT_LABEL],
+            "labels": labels,
             "description": _adf_lines("Independent review tickets for manufacturer complaint data."),
         }
         epic_name = self._field_map().get("Epic Name")
@@ -915,6 +1071,44 @@ def seed_cases(settings: Settings, transport: Transport | None = None) -> list[d
     return results
 
 
+def cleanup_visitor_issues(board: TicketBoard, *, dry_run: bool = False) -> dict[str, Any]:
+    """Delete visitor issues older than 7 days. Issues without inv-visitor are skipped."""
+    jql = visitor_cleanup_jql(board.project)
+    found = board.search(jql)
+    matched: list[str] = []
+    deleted: list[str] = []
+    closed: list[str] = []
+    skipped: list[str] = []
+    for issue in found:
+        if not isinstance(issue, dict):
+            continue
+        labels = [str(item) for item in ((issue.get("fields") or {}).get("labels") or [])]
+        key = str(issue.get("key") or "")
+        if VISITOR_LABEL not in labels or not key:
+            if key:
+                skipped.append(key)
+            continue
+        matched.append(key)
+        if dry_run:
+            continue
+        removed = board.delete_issue(key)
+        if removed.get("ok"):
+            deleted.append(key)
+            continue
+        board.transition(key, "Done")
+        board.add_labels(key, [CLEANED_LABEL])
+        closed.append(key)
+    return {
+        "ok": True,
+        "jql": jql,
+        "matched": matched,
+        "deleted": deleted,
+        "closed": closed,
+        "skipped": skipped,
+        "dry_run": dry_run,
+    }
+
+
 def main(argv: list[str] | None = None) -> None:
     import argparse
     import json
@@ -923,9 +1117,16 @@ def main(argv: list[str] | None = None) -> None:
 
     load_dotenv()
     parser = argparse.ArgumentParser(description="Check Jira, or seed the public cases once.")
-    parser.add_argument("command", nargs="?", choices=["doctor", "seed"], default="doctor")
+    parser.add_argument("command", nargs="?", choices=["doctor", "seed", "cleanup"], default="doctor")
     args = parser.parse_args(argv)
     settings = load_settings()
+    if args.command == "cleanup":
+        if not settings.jira_enabled:
+            print(json.dumps({"ok": True, "skipped": "jira secrets are not set"}))
+            return
+        report = cleanup_visitor_issues(TicketBoard(settings, owner=True))
+        print(json.dumps(report, indent=2))
+        return
     if args.command == "seed":
         seeded = seed_cases(settings)
         print(json.dumps({"ok": True, "cases": [row["scenario_id"] for row in seeded]}, indent=2))

@@ -18,7 +18,7 @@ Manufacturer names on those reports are public. The owner asked that the public 
 - The extract is one cached pass, page size 1000, cap 40 calls. A 429 waits for `Retry-After` or two seconds. Repeat runs do not call openFDA unless `--refresh` is passed.
 - `MANUFACTURER_DISPLAY` defaults to `real`. Names on the page are the reported names after punctuation cleanup. `anonymized` still maps those names to Manufacturer A, B, C. The table always stores the reported name.
 - Weekly chart dates use `date_of_event` when the report has one, otherwise the FDA received date. The page says which date that is.
-- The investigation client never creates Jira issues. `make_client` returns `ReadOnlyJira` or the dry run. The owner seeds the public-case issues once. Labels on that path are `openfda` or `simulation`. The guided page is a different client: after the owner unlocks, it can file and sync manufacturer-complaint tickets. That decision is ADR 0008. A visitor still cannot write.
+- The investigation client never creates Jira issues. `make_client` returns `ReadOnlyJira` or the dry run. The owner seeds the public-case issues once. Labels on that path are `openfda` or `simulation`. The guided page is a different client: when the three Jira secrets are set, it can file and sync manufacturer-complaint tickets. Visitor tickets are labeled and cleared weekly. That decision is ADR 0008.
 - `load_settings()` reads the process environment only. CLI commands and Streamlit load `.env`. Pytest does not.
 - Synthetic scenarios stay the CI path. CI does not need a network, a key, or a database.
 

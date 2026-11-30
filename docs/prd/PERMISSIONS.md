@@ -4,21 +4,19 @@ This is the rule the guided page enforces. It is not a Jira permission scheme ex
 
 ## Visitors
 
-A public reader can open the guided case, the charts, the plan downloads, and the burndown. They cannot file, comment, transition, or sync.
-
-The three Jira secrets alone do not show write buttons. The caption says the public demo is read-only. The investigation graph uses the read-only client and does not file these tickets. See `_jira_write_allowed` in `app/streamlit_app.py` and `make_client` in `src/invalid_agent/integrations/jira.py`.
+A public reader can open the guided case, the charts, the plan downloads, and the burndown. When the three Jira secrets are set, they can also file, comment, and sync. Those issues are labeled `inv-visitor` and cleared weekly. The investigation graph uses the read-only client and does not file these tickets. See `_jira_write_allowed` in `app/streamlit_app.py` and `make_client` in `src/invalid_agent/integrations/jira.py`.
 
 ## Owner
 
-Writes need `JIRA_SITE` (or `JIRA_BASE_URL`), `JIRA_EMAIL`, `JIRA_API_TOKEN`, and `JIRA_OWNER_PASSCODE`. The passcode is compared with SHA-256 and `hmac.compare_digest` in `owner_passcode_matches`. The owner types it once per session. The comparison does not log the token or the passcode.
+Writes need `JIRA_SITE` (or `JIRA_BASE_URL`), `JIRA_EMAIL`, and `JIRA_API_TOKEN`. `JIRA_OWNER_PASSCODE` is optional. The passcode is compared with SHA-256 and `hmac.compare_digest` in `owner_passcode_matches`. A match marks the session as the owner, so those tickets are not cleared. A miss leaves the session a visitor. The comparison does not log the token or the passcode.
 
-The API token is an Atlassian token for that user. This app does not request an OAuth scope list. Whatever that user can do in Jira, the token can do. The app then refuses to call Jira until the passcode matches.
+The API token is an Atlassian token for that user. This app does not request an OAuth scope list. Whatever that user can do in Jira, the token can do. The page then caps visitor writes and cleans visitor issues weekly.
 
 ## What a write may do
 
-After unlock, an explicit button may create, comment, transition, set points, and assign a sprint. Nothing is posted on page load.
+An explicit button may create, comment, transition, set points, and assign a sprint. Nothing is posted on page load. Week 4 also closes the remaining plan tasks and the epic.
 
-Caps, both 25, in `CREATE_LIMIT` and `DAILY_CREATE_LIMIT`:
+Caps of 25 creates, in `CREATE_LIMIT` and `DAILY_CREATE_LIMIT`, plus write-request caps of 120 per visitor session and 300 per UTC day. The owner bypasses the write-request caps. Search does not count.
 
 - Session cap: creates in this Streamlit session, including a new epic and a new sprint.
 - Daily cap: `manufacturer-complaint` issues created in the last day, counted with JQL. Reuse does not count.

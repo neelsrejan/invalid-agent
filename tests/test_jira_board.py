@@ -86,6 +86,12 @@ class MemorySite:
                 if removed and removed in issue["labels"]:
                     issue["labels"].remove(removed)
             return {}
+        if method == "DELETE" and path.startswith("/rest/api/3/issue/"):
+            key = self._key(path)
+            if getattr(self, "deny_delete", False):
+                raise RuntimeError("403 delete")
+            self.issues = [issue for issue in self.issues if issue["key"] != key]
+            return {}
         if method == "GET" and path.startswith("/rest/api/3/issue/"):
             issue = self._by_key(key)
             links = []
@@ -136,9 +142,14 @@ class MemorySite:
         label = ""
         if 'labels = "' in jql:
             label = jql.split('labels = "', 1)[1].split('"', 1)[0]
+        elif "labels = " in jql:
+            label = jql.split("labels = ", 1)[1].split(" ", 1)[0].strip()
+        old = "created <= -7d" in jql
         matched = []
         for issue in self.issues:
             if label and label not in issue["labels"]:
+                continue
+            if old and int(issue.get("age_days") or 0) < 7:
                 continue
             if "issuetype = Epic" in jql and issue["type"] != "Epic":
                 continue
