@@ -283,7 +283,13 @@ def protected_issue(key: str) -> bool:
 
 
 def session_label(session_id: str) -> str:
-    safe = "".join(ch for ch in str(session_id or "") if ch.isalnum())[:16] or "session"
+    """Session label, or empty when the id is missing.
+
+    An empty id must not become the shared label ``inv-session-session``.
+    """
+    safe = "".join(ch for ch in str(session_id or "") if ch.isalnum())[:16]
+    if not safe:
+        return ""
     return f"inv-session-{safe}"
 
 
@@ -297,14 +303,13 @@ class WriteCapReached(Exception):
 
 
 class DailyWriteLedger:
-    """Site-wide write count for one UTC date, plus the last visitor cleanup time."""
+    """Site-wide write count for one UTC date."""
 
     def __init__(self, path: Path | None, today: str, limit: int = DAILY_WRITE_LIMIT) -> None:
         self.path = path
         self.today = today
         self.limit = limit
         self.count = 0
-        self.cleanup_at = 0.0
         self._load()
 
     def _load(self) -> None:
@@ -317,14 +322,13 @@ class DailyWriteLedger:
         if str(payload.get("date") or "") != self.today:
             return
         self.count = int(payload.get("writes") or 0)
-        self.cleanup_at = float(payload.get("cleanup_at") or 0)
 
     def _save(self) -> None:
         if self.path is None:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(
-            json.dumps({"date": self.today, "writes": self.count, "cleanup_at": self.cleanup_at}),
+            json.dumps({"date": self.today, "writes": self.count}),
             encoding="utf-8",
         )
 
@@ -334,13 +338,6 @@ class DailyWriteLedger:
     def add(self) -> None:
         self._load()
         self.count += 1
-        self._save()
-
-    def cleanup_due(self, now: float, interval: float = 3600) -> bool:
-        return now - self.cleanup_at >= interval
-
-    def mark_cleanup(self, now: float) -> None:
-        self.cleanup_at = now
         self._save()
 
 
@@ -424,7 +421,11 @@ class TicketBoard:
         self.daily_limit = daily_limit
         self.owner = owner
         self.visitor = visitor and not owner
-        self.session_id = session_id
+        self.session_id = str(session_id or "")
+        if self.visitor and not session_label(self.session_id):
+            import secrets
+
+            self.session_id = secrets.token_hex(4)
         self.session_writes = int(session_writes)
         self.session_write_limit = session_write_limit
         self.daily_write_limit = daily_write_limit
@@ -502,6 +503,8 @@ class TicketBoard:
             return cap.result
 
     def delete_issue(self, key: str) -> dict[str, Any]:
+        if protected_issue(key):
+            return {"ok": False, "action": "skipped", "key": key, "error": "protected", "creates": 0}
         if not self._visitor_may_write(key):
             return self._visitor_refused(key)
         try:
@@ -853,6 +856,8 @@ class TicketBoard:
         clauses = [f"project = {jql_project(self.project)}", f'labels = "{label}"']
         if self.visitor:
             clauses.append(f'labels = "{session_label(self.session_id)}"')
+        else:
+            clauses.append(f'labels not in ("{VISITOR_LABEL}")')
         found = self.search(" AND ".join(clauses))
         for issue in found:
             labels = (issue.get("fields") or {}).get("labels") or []
@@ -862,6 +867,8 @@ class TicketBoard:
             if self.visitor and (
                 VISITOR_LABEL not in labels or session_label(self.session_id) not in labels
             ):
+                continue
+            if not self.visitor and VISITOR_LABEL in labels:
                 continue
             reused = self._ok("reused", issue_key, creates=0)
             reused["epic_key"] = self._find_epic()
@@ -955,6 +962,8 @@ class TicketBoard:
         """Visitors may only change issues that carry inv-visitor and their session label."""
         if not self.visitor:
             return True
+        if not session_label(self.session_id):
+            return False
         labels = self._issue_labels(key)
         if not labels:
             return False
@@ -969,6 +978,27 @@ class TicketBoard:
             "error": "visitor-scope",
             "url": self.browse(key),
         }
+
+    def close_session_issues(self) -> list[dict[str, Any]]:
+        """Move every issue this visitor session created to Done.
+
+        Resolve uses this so a ticket filed earlier in the walk, including one
+        that is not on the company or cause list, is not left open.
+        """
+        label = session_label(self.session_id)
+        if not self.visitor or not label:
+            return []
+        jql = f'project = {jql_project(self.project)} AND labels = "{label}"'
+        results: list[dict[str, Any]] = []
+        for issue in self.search(jql):
+            key = str(issue.get("key") or "")
+            labels = (issue.get("fields") or {}).get("labels") or []
+            if not key or label not in labels or protected_issue(key):
+                continue
+            moved = self.transition(key, "Done")
+            moved["ticket_id"] = "session"
+            results.append(moved)
+        return results
 
     def _rate_limited(self, limit: int, *, scope: str) -> dict[str, Any]:
         return {
@@ -1261,6 +1291,8 @@ def main(argv: list[str] | None = None) -> None:
             return
         report = cleanup_visitor_issues(TicketBoard(settings, owner=True))
         print(json.dumps(report, indent=2))
+        if not report.get("ok"):
+            raise SystemExit(1)
         return
     if args.command == "seed":
         seeded = seed_cases(settings)

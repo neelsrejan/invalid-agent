@@ -16,6 +16,7 @@ from invalid_agent.integrations.jira import (
 
 
 def _settings(monkeypatch):
+    monkeypatch.delenv("JIRA_BASE_URL", raising=False)
     monkeypatch.setenv("JIRA_SITE", "https://example.atlassian.net")
     monkeypatch.setenv("JIRA_EMAIL", "pm@example.com")
     monkeypatch.setenv("JIRA_API_TOKEN", "super-secret-token")
@@ -559,3 +560,25 @@ def test_link_error_is_returned_and_does_not_raise(monkeypatch):
     assert result["ok"] is False
     assert result["error"] == "RuntimeError"
     assert "super-secret-token" not in (result.get("detail") or "")
+
+
+def test_delete_issue_refuses_inv_1_through_39(monkeypatch):
+    board, site = _board(monkeypatch)
+    result = board.delete_issue("INV-7")
+    assert result["ok"] is False
+    assert result["error"] == "protected"
+    assert result["action"] == "skipped"
+    assert not any(call[0] == "DELETE" for call in site.calls)
+    site.issues.append(
+        {
+            "key": "INV-7",
+            "summary": "seeded",
+            "labels": ["inv-visitor"],
+            "status": "To Do",
+            "fields": {"labels": ["inv-visitor"], "summary": "seeded"},
+            "age_days": 30,
+        }
+    )
+    again = board.delete_issue("INV-7")
+    assert again["error"] == "protected"
+    assert site._by_key("INV-7")["status"] != "Gone"

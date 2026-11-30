@@ -72,6 +72,7 @@ def test_gantt_figure_labels_each_plan_task():
     title = str(figure.layout.title.text)
     assert "simulation" in title
     assert "not for clinical use" in title.casefold()
+    assert figure.layout.xaxis.tickformat == "%b %d, %Y"
 
 
 def test_gantt_files_and_register(tmp_path, monkeypatch):
