@@ -173,6 +173,12 @@ def _init_state(ids: list[str]) -> None:
         st.session_state.jira_creates = 0
     if "jira_write_unlocked" not in st.session_state:
         st.session_state.jira_write_unlocked = False
+    if "jira_writes" not in st.session_state:
+        st.session_state.jira_writes = 0
+    if not st.session_state.get("jira_session_id"):
+        import secrets
+
+        st.session_state.jira_session_id = secrets.token_hex(4)
     st.session_state.unlocked_week = min(4, max(1, int(st.session_state.unlocked_week)))
     st.session_state.story_week = min(
         st.session_state.unlocked_week,
@@ -207,12 +213,16 @@ def _init_state(ids: list[str]) -> None:
 
 def _page_chrome(banner: str) -> None:
     st.set_page_config(page_title="Invalid Triage Bot", layout="wide")
+    with checkout(_SRC):
+        from invalid_agent.ui.chrome import BANNER_BG, BANNER_FG, accent_css
+
+    st.markdown(accent_css(), unsafe_allow_html=True)
     st.markdown(
         """
         <style>
           header[data-testid="stHeader"] { position: static !important; }
           [data-testid="stToolbar"] { position: static !important; }
-          .block-container { padding-top: 1.4rem !important; padding-bottom: 7rem !important; }
+          .block-container { padding-top: 1.2rem !important; padding-bottom: 6rem !important; }
           div[data-testid="stHtml"],
           div[data-testid="stHtml"] iframe,
           div[data-testid="stHtml"] div {
@@ -233,7 +243,7 @@ def _page_chrome(banner: str) -> None:
         .replace(">", "&gt;")
     )
     st.html(
-        '<div style="background:#0B3A5B;color:#FFFFFF;padding:16px 18px;'
+        f'<div style="background:{BANNER_BG};color:{BANNER_FG};padding:16px 18px;'
         "border-radius:6px;margin-top:8px;max-width:100%;box-sizing:border-box;"
         'height:auto;overflow:visible;">'
         '<p style="margin:0;color:#FFFFFF;font-size:16px;line-height:1.45;'
@@ -607,10 +617,11 @@ def _jira_ready() -> bool:
 
 
 def _jira_write_allowed() -> bool:
-    """Write buttons stay off unless the owner passcode unlocked this session."""
-    settings = load_settings()
-    if not settings.jira_enabled or not str(settings.jira_owner_passcode or ""):
-        return False
+    """Writes are on whenever the Jira secrets are set. The passcode marks the owner."""
+    return bool(load_settings().jira_enabled)
+
+
+def _jira_is_owner() -> bool:
     return bool(st.session_state.get("jira_write_unlocked"))
 
 
@@ -630,17 +641,37 @@ def _unlock_jira_writes() -> None:
         st.session_state.jira_notice = ""
         return
     st.session_state.jira_write_unlocked = False
-    st.session_state.jira_notice = "That passcode did not match. Jira stays read-only."
+    st.session_state.jira_notice = "That passcode did not match. This session stays a visitor."
+
+
+def _ledger_for(day: str):
+    with checkout(_SRC):
+        from invalid_agent.integrations.jira import DAILY_WRITE_LIMIT, DailyWriteLedger
+
+    return DailyWriteLedger(find_repo_root() / "out" / "jira_write_ledger.json", day, DAILY_WRITE_LIMIT)
 
 
 def _jira_board():
     with checkout(_SRC):
-        from invalid_agent.integrations.jira import TicketBoard
+        from invalid_agent.integrations.jira import TicketBoard, utc_day
 
     settings = load_settings()
     if not settings.jira_enabled:
         return None
-    return TicketBoard(settings)
+    owner = _jira_is_owner()
+    return TicketBoard(
+        settings,
+        owner=owner,
+        visitor=not owner,
+        session_id=str(st.session_state.get("jira_session_id") or ""),
+        session_writes=int(st.session_state.get("jira_writes") or 0),
+        ledger=_ledger_for(utc_day()),
+    )
+
+
+def _save_writes(board) -> None:
+    if board is not None:
+        st.session_state.jira_writes = int(getattr(board, "session_writes", 0) or 0)
 
 
 def _jira_cache_id(ticket_id: str) -> str:
@@ -686,6 +717,10 @@ def _record_jira(result: dict, phrase: str) -> str:
         scope = str(result.get("scope") or "session")
         if scope == "daily":
             return f"Jira daily create limit is {limit}. No further issues were filed."
+        if scope == "daily-writes":
+            return "Today's Jira sandbox is full. These tickets stay in the app until tomorrow."
+        if scope == "session-writes":
+            return "This session has used its Jira writes. These tickets stay in the app."
         return f"Jira create limit for this session is {limit}. No further issues were filed."
     if not result.get("ok"):
         return "Jira was not updated. The ticket stays in the app."
@@ -707,7 +742,7 @@ def _record_jira(result: dict, phrase: str) -> str:
 
 def _file_tickets(items: list[dict]) -> None:
     if not _jira_write_allowed():
-        st.session_state.jira_notice = "Jira is read-only on the public demo. These tickets stay in the app."
+        st.session_state.jira_notice = "Jira isn't configured. These tickets stay in the app."
         return
     board = _jira_board()
     if board is None:
@@ -738,6 +773,7 @@ def _file_tickets_body(board, items: list[dict]) -> None:
             )
         result["ticket_id"] = ticket_id
         notes.append(_record_jira(result, "filed"))
+    _save_writes(board)
     st.session_state.jira_notice = " ".join(note for note in notes if note)
 
 
@@ -805,7 +841,7 @@ def _ensure_filed(board, item: dict) -> dict:
 
 def _sync_drafts(view: dict) -> None:
     if not _jira_write_allowed():
-        st.session_state.jira_notice = "Jira is read-only on the public demo. These tickets stay in the app."
+        st.session_state.jira_notice = "Jira isn't configured. These tickets stay in the app."
         return
     board = _jira_board()
     if board is None:
@@ -846,12 +882,13 @@ def _sync_drafts_body(board, view: dict) -> None:
             linked = board.link(key, child_key)
             linked["ticket_id"] = cause.get("id")
             notes.append(_record_jira(linked, f"linked to {key}"))
+    _save_writes(board)
     st.session_state.jira_notice = " ".join(note for note in notes if note)
 
 
 def _sync_findings(view: dict) -> None:
     if not _jira_write_allowed():
-        st.session_state.jira_notice = "Jira is read-only on the public demo. These tickets stay in the app."
+        st.session_state.jira_notice = "Jira isn't configured. These tickets stay in the app."
         return
     board = _jira_board()
     if board is None:
@@ -888,12 +925,13 @@ def _sync_findings_body(board, view: dict) -> None:
         )
         stepped["ticket_id"] = item.get("id")
         notes.append(_record_jira(stepped, "commented and moved to In Progress"))
+    _save_writes(board)
     st.session_state.jira_notice = " ".join(note for note in notes if note)
 
 
 def _sync_resolution(view: dict) -> None:
     if not _jira_write_allowed():
-        st.session_state.jira_notice = "Jira is read-only on the public demo. These tickets stay in the app."
+        st.session_state.jira_notice = "Jira isn't configured. These tickets stay in the app."
         return
     board = _jira_board()
     if board is None:
@@ -903,6 +941,67 @@ def _sync_resolution(view: dict) -> None:
             _sync_resolution_body(board, view)
     except Exception:
         st.session_state.jira_notice = "Jira was not updated. The ticket stays in the app."
+
+
+def _close_plan(board, view: dict, notes: list[str]) -> None:
+    """File the week's plan if needed, then mark every plan task and the epic done."""
+    scenario = _scenario_for_session()
+    if not scenario:
+        return
+    with checkout(_SRC):
+        from invalid_agent.artifacts.controls import go_no_go
+        from invalid_agent.integrations.agile import close_remaining, sync_plan, week_notes
+        from invalid_agent.nodes.planner import build_plan, build_risks
+        from invalid_agent.ui.chrome import plain_gate
+
+    story_week = int(view.get("story_week") or st.session_state.get("story_week") or 4)
+    top = {
+        "cause": str(view.get("cause") or "no_single_cause"),
+        "level": str(view.get("level") or ""),
+    }
+    plan = build_plan(scenario, top, story_week)
+    risks = build_risks(top, story_week)
+    written = week_notes(plan, risks, story_week)
+    results = sync_plan(
+        board,
+        case_id=str(scenario.get("id") or ""),
+        tasks=list(plan["tasks"]),
+        week=story_week,
+        review=written["review"],
+        retro=written["retro"],
+        creates_used=int(st.session_state.get("jira_creates") or 0),
+    )
+    keys = dict(st.session_state.get("jira_plan_keys") or {})
+    epic_key = ""
+    for result in results:
+        notes.append(_record_jira(result, str(result.get("action") or "updated")))
+        ticket_id = str(result.get("ticket_id") or "")
+        key = str(result.get("key") or "")
+        if ticket_id.startswith("plan-") and ticket_id.count("-") == 1 and key:
+            keys[ticket_id.removeprefix("plan-")] = key
+        epic_key = epic_key or str(result.get("epic_key") or "")
+    recommendation = (
+        "Final recommendation. This is a practice investigation, not a medical decision.\n"
+        + plain_gate(go_no_go(plan, risks, story_week))
+    )
+    for result in close_remaining(
+        board,
+        tasks=list(plan["tasks"]),
+        keys_by_id=keys,
+        epic_key=epic_key,
+        recommendation=recommendation,
+        week=story_week,
+    ):
+        notes.append(_record_jira(result, str(result.get("action") or "updated")))
+
+
+def _scenario_for_session() -> dict:
+    public = load_settings().data_backend == "openfda"
+    for path in _scenarios(public):
+        scenario = load_scenario(path)
+        if str(scenario.get("id") or "") == str(st.session_state.get("scenario_id") or ""):
+            return scenario
+    return {}
 
 
 def _sync_resolution_body(board, view: dict) -> None:
@@ -930,6 +1029,8 @@ def _sync_resolution_body(board, view: dict) -> None:
         )
         stepped["ticket_id"] = item.get("id")
         notes.append(_record_jira(stepped, "commented and moved to Done"))
+    _close_plan(board, view, notes)
+    _save_writes(board)
     st.session_state.jira_notice = " ".join(note for note in notes if note)
 
 
@@ -949,49 +1050,53 @@ def _jira_sync_button(view: dict, step_id: str) -> None:
 
 def _render_jira_activity() -> None:
     notice = str(st.session_state.get("jira_notice") or "").strip()
-    if _jira_write_allowed():
-        if notice:
-            st.success(notice)
-        statuses = dict(st.session_state.get("jira_plan_status") or {})
-        if st.session_state.get("jira_status_error"):
-            st.caption("Jira status could not be read.")
-        elif statuses:
-            with checkout(_SRC):
-                from invalid_agent.integrations.agile import visible_statuses
-
-            shown = visible_statuses(
-                statuses,
-                dict(st.session_state.get("jira_plan_weeks") or {}),
-                int(st.session_state.get("story_week") or 0),
-            )
-            if shown:
-                st.caption(
-                    "Ticket status from Jira. " + ", ".join(f"{task_id} is {name}" for task_id, name in shown.items())
-                )
-        if st.session_state.get("jira_plan_keys") and st.button("Refresh from Jira", key="jira-refresh-status"):
-            _refresh_plan_status(force=True)
-            st.rerun()
-        st.subheader("Jira activity")
-        rows = list(st.session_state.get("jira_activity") or [])
-        if not rows:
-            st.caption("No Jira updates this session.")
-            return
-        for row in rows:
-            st.markdown(f"- {row.get('action') or 'updated'}: [{row.get('key')}]({row.get('url')})")
-        return
-    if _jira_ready():
-        st.caption("Jira is read-only on the public demo. Tickets stay in the app unless the owner unlocks writes.")
-        settings = load_settings()
-        if str(settings.jira_owner_passcode or "") and not st.session_state.get("jira_write_unlocked"):
-            st.text_input("Jira owner passcode", type="password", key="jira-owner-passcode")
-            if st.button("Unlock Jira writes", key="jira-unlock"):
-                _unlock_jira_writes()
-                st.rerun()
-        if notice:
+    if not _jira_write_allowed():
+        if not notice:
+            st.caption("Jira isn't configured. These tickets stay in the app.")
+        else:
             st.info(notice)
         return
-    if not notice:
-        st.caption("Jira isn't configured. These tickets stay in the app.")
+    with checkout(_SRC):
+        from invalid_agent.ui.chrome import SANDBOX_CAPTION
+
+    st.caption(SANDBOX_CAPTION)
+    settings = load_settings()
+    if str(settings.jira_owner_passcode or "") and not _jira_is_owner():
+        with st.expander("Mark this browser as the owner (optional)"):
+            st.caption("A visitor can still file tickets. The owner mark keeps those tickets out of the weekly cleanup.")
+            st.text_input("Owner passcode", type="password", key="jira-owner-passcode")
+            if st.button("Use owner session", key="jira-unlock"):
+                _unlock_jira_writes()
+                st.rerun()
+    if notice:
+        if "did not match" in notice:
+            st.info(notice)
+        else:
+            st.success(notice)
+    statuses = dict(st.session_state.get("jira_plan_status") or {})
+    if st.session_state.get("jira_status_error"):
+        st.caption("Jira status could not be read.")
+    elif statuses:
+        with checkout(_SRC):
+            from invalid_agent.integrations.agile import visible_statuses
+
+        shown = visible_statuses(
+            statuses,
+            dict(st.session_state.get("jira_plan_weeks") or {}),
+            int(st.session_state.get("story_week") or 0),
+        )
+        if shown:
+            st.caption(
+                "Ticket status from Jira. " + ", ".join(f"{task_id} is {name}" for task_id, name in shown.items())
+            )
+    if st.session_state.get("jira_plan_keys") and st.button("Refresh from Jira", key="jira-refresh-status"):
+        _refresh_plan_status(force=True)
+        st.rerun()
+    rows = list(st.session_state.get("jira_activity") or [])
+    if rows:
+        st.markdown("**Jira activity**")
+        for row in rows:
+            st.markdown(f"- {row.get('action') or 'updated'}: [{row.get('key')}]({row.get('url')})")
 
 
 def _render_action_items(view: dict, week: int, step_id: str) -> None:
@@ -1349,10 +1454,11 @@ def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
             )
         return
     if step_id == "pareto":
-        st.markdown("**Pareto of product problems**")
+        st.markdown("**Which problems show up most**")
         st.markdown(
-            "Note: the smallest set at the top of the chart brings the company under 1%. "
-            "A tie means any one of those codes."
+            "These are the problem types, largest first. "
+            "The smallest set at the top is enough to bring the company under 1%. "
+            "A tie means any one of those types."
         )
         for bundle in facts.get("cause_sets") or []:
             st.markdown(_say(f"**{bundle['name']}**"))
@@ -1489,7 +1595,7 @@ def _scroll_to_week(week: int) -> None:
 
 def _sync_plan(view: dict, scenario: dict, week: int) -> None:
     if not _jira_write_allowed():
-        st.session_state.jira_notice = "Jira is read-only on the public demo. These tickets stay in the app."
+        st.session_state.jira_notice = "Jira isn't configured. These tickets stay in the app."
         return
     board = _jira_board()
     if board is None:
@@ -1526,6 +1632,7 @@ def _sync_plan(view: dict, scenario: dict, week: int) -> None:
         messages.append("No sprint on this site. The burndown stays on the plan.")
     elif sprint.get("supported") is True:
         st.session_state.jira_sprint_name = str(sprint.get("sprint_name") or "")
+    _save_writes(board)
     _refresh_plan_status(force=True)
     st.session_state.jira_notice = " ".join(message for message in messages if message)
 
@@ -1566,7 +1673,7 @@ def _refresh_plan_status(*, force: bool = False) -> None:
 
 def _render_week_gate(view: dict, scenario: dict, week: int) -> None:
     with checkout(_SRC):
-        from invalid_agent.artifacts.controls import burn_sentence, go_no_go, schedule
+        from invalid_agent.artifacts.controls import go_no_go
         from invalid_agent.nodes.planner import build_plan, build_risks
 
     story_week = int(view.get("story_week") or week)
@@ -1576,19 +1683,10 @@ def _render_week_gate(view: dict, scenario: dict, week: int) -> None:
     }
     plan = build_plan(scenario, top, story_week)
     risks = build_risks(top, story_week)
-    st.caption(go_no_go(plan, risks, story_week))
-    st.caption(burn_sentence(plan, schedule(plan), story_week))
     with checkout(_SRC):
-        from invalid_agent.integrations.agile import week_notes
+        from invalid_agent.ui.chrome import plain_gate
 
-    notes = week_notes(plan, risks, story_week)
-    st.download_button(
-        "Download the week note",
-        data=(notes["review"] + notes["retro"]).encode("utf-8"),
-        file_name=f"week-{story_week}-notes.md",
-        mime="text/markdown",
-        key=_widget_key(week, "notes"),
-    )
+    st.caption(plain_gate(go_no_go(plan, risks, story_week)))
 
 
 def _render_guided(rows: list[tuple[Path, dict, str]], rules_only: bool) -> None:
@@ -1623,7 +1721,13 @@ def _render_guided(rows: list[tuple[Path, dict, str]], rules_only: bool) -> None
         return
 
     step = GUIDE_STEPS[week - 1]
+    with checkout(_SRC):
+        from invalid_agent.ui.chrome import progress_caption, week_intro
+
+    st.progress(week / 4)
     st.subheader(f"{progress_label(week, 0)} — {step.title}")
+    st.caption(progress_caption(week, step.title))
+    st.markdown(week_intro(step.id))
     st.markdown(plain_case_label(str(scenario.get("title") or "")))
     _render_week_gate(view, scenario, week)
     _render_plan_sync(view, scenario, week)

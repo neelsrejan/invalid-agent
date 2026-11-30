@@ -280,16 +280,16 @@ def test_every_case_week_and_step_renders(monkeypatch):
             assert f"Week {week} of 4" in visible
             if week == 1:
                 assert "Proceed. Earlier tasks are done, and no risk is trending up." in visible
-                assert "Synthetic rates" in visible
+                assert "Synthetic rates" not in visible
                 assert "T12" not in visible
                 assert "Download the charter" not in visible
             elif week < 4:
-                assert "Hold. R4 is trending up." in visible
+                assert "Hold. Lab tests passed, but complaints in the field did not fall" in visible
                 assert "T12" not in visible
                 assert "Download the charter" not in visible
             else:
-                assert "Hold. R4 is trending up." in visible
-                assert "Synthetic rates" in visible
+                assert "Hold. Lab tests passed, but complaints in the field did not fall" in visible
+                assert "Synthetic rates" not in visible
                 assert "The longest chain is" in visible
                 assert "Download the charter" in visible
 
@@ -323,10 +323,9 @@ def test_practice_closeout_draws_the_rate_chart_and_the_plan(monkeypatch):
     assert "not a clinical timeline" in visible
     assert "The longest chain is T1, T4, T5, T6, T8, T10." in visible
     assert "Owners by week" in visible
-    assert "Hold. R4 is trending up." in visible
-    assert "Synthetic rates" in visible
-    assert "Planned value $" in visible
-    assert "Earned value $" in visible
+    assert "Hold. Lab tests passed, but complaints in the field did not fall" in visible
+    assert "Synthetic rates" not in visible
+    assert "SPI " not in visible
     sources = [item for item in app.expander if item.label == "Mermaid source"]
     assert sources
     assert "flowchart TB" in "\n".join(block.value for block in sources[0].code)
@@ -489,23 +488,30 @@ def _fill_passcode(app, value: str):
     return app
 
 
-def test_write_buttons_stay_hidden_without_the_owner_passcode(monkeypatch):
+def test_visitor_can_file_without_a_passcode(monkeypatch):
+    from test_jira_board import MemorySite
+
     _set_jira(monkeypatch, passcode=None)
+    site = MemorySite()
+    _patch_jira_transport(monkeypatch, site)
     _scenario, _frame, app = _boot(monkeypatch)
-    # _boot clears Jira env; put the read secrets back and rerun
     _set_jira(monkeypatch, passcode=None)
     app.run()
     assert not app.exception, app.exception
     app = _click_key(app, "show-me")
     visible = _visible(app)
     keys = _button_keys(app)
-    assert "jira-file-all" not in keys
-    assert "jira-sync-plan" not in keys
-    assert "jira-refresh-status" not in keys
-    assert "jira-unlock" not in keys
-    assert not any(key.startswith("jira-file-") for key in keys)
-    assert "File all in Jira" not in visible
-    assert "Jira is read-only on the public demo" in visible
+    assert "jira-file-all" in keys
+    assert "jira-sync-plan" in keys
+    assert "Jira is read-only on the public demo" not in visible
+    assert "cleared weekly" in visible
+    app = _click_key(app, "jira-file-all")
+    assert not app.exception, app.exception
+    created = site.posts("/rest/api/3/issue")
+    assert created
+    labels = created[-1][2]["fields"]["labels"]
+    assert "inv-visitor" in labels
+    assert any(str(label).startswith("inv-session-") for label in labels)
 
 
 def test_owner_passcode_unlocks_file_all_and_a_second_click_posts_nothing(monkeypatch):
@@ -519,32 +525,28 @@ def test_owner_passcode_unlocks_file_all_and_a_second_click_posts_nothing(monkey
     app.run()
     assert not app.exception, app.exception
     app = _click_key(app, "show-me")
-    visible = _visible(app)
-    assert "jira-file-all" not in _button_keys(app)
-    assert "Unlock Jira writes" in visible
+    assert "jira-file-all" in _button_keys(app)
     _fill_passcode(app, "wrong-pass")
     app = _click_key(app, "jira-unlock")
-    assert "jira-file-all" not in _button_keys(app)
-    assert "That passcode did not match" in _visible(app)
+    assert "jira-file-all" in _button_keys(app)
+    assert "stays a visitor" in _visible(app)
     _fill_passcode(app, "owner-pass")
     app = _click_key(app, "jira-unlock")
     assert not app.exception, app.exception
-    assert "jira-file-all" in _button_keys(app)
-    assert "jira-sync-plan" in _button_keys(app)
     assert app.session_state.get("jira_write_unlocked") is True
     app = _click_key(app, "jira-file-all")
     assert not app.exception, app.exception
-    visible = _visible(app)
     notice = str(app.session_state.get("jira_notice") or "")
     assert "Jira updated" in notice
-    assert "Jira activity" in visible
+    assert "Jira activity" in _visible(app)
     activity = app.session_state.get("jira_activity") or []
     keys = {str(row["key"]) for row in activity}
     assert len(keys) == 3
     assert all(key.startswith("INV-") for key in keys)
-    assert any(key in visible for key in keys)
     created = site.posts("/rest/api/3/issue")
     assert created, "expected File all to create issues"
+    labels = created[-1][2]["fields"]["labels"]
+    assert "inv-visitor" not in labels
     before = len(created)
     app = _click_key(app, "jira-file-all")
     assert not app.exception, app.exception

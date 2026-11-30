@@ -18,7 +18,7 @@ Five sessions are planned. The same five roles as `INTERVIEW_PROTOCOL.md` are th
 | T2 | Move to week 2 only after the page allows Next | They notice Next stays off until the week's check passes |
 | T3 | Open one ticket and come back | The week they were on is still the week on screen |
 | T4 | On week 4, find the plan bars and the longest chain | They can say the chain is a plan, not a clinical timeline |
-| T5 | Look for a way to file a Jira issue | They find no write button. The page says the public demo is read-only |
+| T5 | Look for a way to file a Jira issue | They find File or Sync, and the page says visitor tickets are cleared weekly |
 
 ## What we would record
 
@@ -27,7 +27,7 @@ For each task: finished or not, where they hesitated, and one sentence in their 
 ## What would count as a problem
 
 - A reader thinks a chart is a clinical invalid rate on a file of problem reports.
-- A reader can file or edit a Jira issue without the owner passcode.
+- A reader cannot tell that a filed ticket is a visitor ticket that will be cleared.
 - A reader sees a later week's task, such as T12, while they are still on week 1.
 
 ## Out of this test

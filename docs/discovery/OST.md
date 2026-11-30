@@ -9,10 +9,10 @@ flowchart TD
   outcome["Outcome: a defensible weekly invalid-rate investigation"]
   o1["Opportunity: the rate and the spec are computed, not narrated"]
   o2["Opportunity: the plan, the risks, and the close-out stay inside the story week"]
-  o3["Opportunity: a public reader can see the case and cannot write tickets"]
+  o3["Opportunity: a public reader can try the board without filling it"]
   s1["Solution: metrics and the numeric-fidelity guard"]
   s2["Solution: one plan, controls, and the week gate"]
-  s3["Solution: owner passcode, caps, and read-only visitors"]
+  s3["Solution: visitor labels, write caps, and weekly cleanup"]
   e1["Experiment: five QC-lab interviews, planned"]
   e2["Experiment: usability test of the guided page, planned"]
   outcome --> o1

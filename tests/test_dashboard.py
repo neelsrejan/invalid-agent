@@ -151,7 +151,7 @@ def test_a_question_clears_the_box_and_later_weeks_render(monkeypatch):
     app = _click_key(app, "show-me")
     assert _visible(app).count("Insight:") == 1
     for title, heading in (
-        ("Causes that get under 1%", "Pareto of product problems"),
+        ("Causes that get under 1%", "Which problems show up most"),
         ("What the companies say", "Company notes and cause diagrams"),
         ("Does the plan get under 1%", "Close-out statements"),
     ):
