@@ -187,21 +187,50 @@ def gloss_seen_for_banner(public: bool) -> set[str]:
     return set()
 
 
+def gloss_tail(code: str) -> str:
+    """Short meaning, without a leading article and without the code."""
+    phrase = code_phrase(code)
+    return re.sub(r"^(?:a|an|the)\s+", "", phrase, count=1, flags=re.I)
+
+
+def code_gloss(code: str) -> str:
+    """The code, then its meaning: ``INV-MECH (mechanical problem)``."""
+    key = str(code or "").strip()
+    tail = gloss_tail(key)
+    if not key or not tail or tail.casefold() == key.casefold():
+        return key or tail
+    return f"{key} ({tail})"
+
+
+def _meaning_keys() -> set[str]:
+    found = set()
+    for code in CODE_PLAIN:
+        tail = gloss_tail(code)
+        if tail and tail.casefold() != code.casefold():
+            found.add(tail.casefold())
+    return found
+
+
+def _bare_meaning(text: str) -> str:
+    return re.sub(r"^(?:a|an|the)\s+", "", str(text or "").strip(), count=1, flags=re.I)
+
+
 def correct_code_labels(text: str) -> str:
     """Pair each cause code with its own meaning.
 
-    The code is the data and the phrase is the gloss, so the code wins.
-    ``INV-USR (no usable result)`` and ``no usable result (INV-USR)`` both
-    become ``someone used it the wrong way (INV-USR)``. A parenthetical that
-    is not a code meaning, such as ``(tied at 4)`` or ``(12%)``, is left alone.
+    The gloss follows the code: ``INV-USR (someone used it the wrong way)``.
+    A wrong pairing is rewritten so the code wins. A parenthetical that is
+    not a code meaning, such as ``(tied at 4)`` or ``(12%)``, is left alone.
+    A title that already says the right meaning before the code stays.
     """
-    meanings = {code_phrase(code).casefold() for code in CODE_PLAIN if code_phrase(code) != CODE_PLAIN[code]}
+    meanings = _meaning_keys()
 
     def code_first(match: re.Match[str]) -> str:
         code = match.group(1).upper()
-        if code in CODE_PLAIN and match.group(2).strip().casefold() in meanings:
-            return CODE_PLAIN[code]
-        return match.group(0)
+        inside = _bare_meaning(match.group(2)).casefold()
+        if code not in CODE_PLAIN or inside not in meanings:
+            return match.group(0)
+        return code_gloss(code)
 
     updated = re.sub(r"\b(INV-[A-Z0-9]+)\s*\(([^)]*)\)", code_first, str(text or ""), flags=re.I)
     phrases = sorted(meanings, key=len, reverse=True)
@@ -210,18 +239,66 @@ def correct_code_labels(text: str) -> str:
 
     def phrase_first(match: re.Match[str]) -> str:
         code = match.group(2).upper()
-        return CODE_PLAIN.get(code, match.group(0))
+        phrase = _bare_meaning(match.group(1)).casefold()
+        if code not in CODE_PLAIN or phrase not in meanings:
+            return match.group(0)
+        if phrase == gloss_tail(code).casefold():
+            return match.group(0)
+        return code_gloss(code)
 
     alternation = "|".join(re.escape(phrase) for phrase in phrases)
-    return re.sub(rf"({alternation})\s*\(\s*(INV-[A-Z0-9]+)\s*\)", phrase_first, updated, flags=re.I)
+    return re.sub(
+        rf"((?:a |an |the )?(?:{alternation}))\s*\(\s*(INV-[A-Z0-9]+)\s*\)",
+        phrase_first,
+        updated,
+        flags=re.I,
+    )
+
+
+def code_note(code: str, note: str = "") -> str:
+    """Code, gloss, and one extra note in a single parenthetical.
+
+    ``INV-SW`` with ``tied at 4`` is ``INV-SW (software abort, tied at 4)``.
+    """
+    key = str(code or "").strip()
+    tail = gloss_tail(key)
+    extra = str(note or "").strip().strip("()")
+    if tail and extra:
+        return f"{key} ({tail}, {extra})"
+    if tail:
+        return f"{key} ({tail})"
+    if extra:
+        return f"{key} ({extra})"
+    return key
+
+
+def _gloss_already(text: str, code: str) -> bool:
+    tail = gloss_tail(code)
+    if not tail:
+        return False
+    if re.search(
+        rf"\b{re.escape(code)}\s*\(\s*(?:a |an |the )?{re.escape(tail)}\b",
+        text,
+        flags=re.I,
+    ):
+        return True
+    for article in ("", "a ", "an ", "the "):
+        if re.search(
+            rf"\b{re.escape(article + tail)}\s*\(\s*{re.escape(code)}\s*\)",
+            text,
+            flags=re.I,
+        ):
+            return True
+    return False
 
 
 def gloss_once(text: str, seen: set[str]) -> str:
     """Explain each cause code the first time it appears in this block.
 
-    ``seen`` tracks short names such as MAUDE across the page. A cause code
-    is explained again in the next block, and every bare use in the sentence
-    that introduces it is explained. A tie count or a percent stays.
+    The gloss follows the code and does not replace it. ``seen`` tracks short
+    names such as MAUDE across the page. A cause code is explained again in
+    the next block. A tie count or a percent stays, and a meaning that is
+    already next to the code is not repeated.
     """
     pieces = _sentences(correct_code_labels(text))
     if not pieces:
@@ -232,13 +309,23 @@ def gloss_once(text: str, seen: set[str]) -> str:
 
 def _gloss_once_piece(sentence: str, seen: set[str], explained: set[str]) -> str:
     updated = sentence
-    for code, plain in CODE_PLAIN.items():
+    for code in CODE_PLAIN:
         if re.search(rf"\b{re.escape(code)}\b", updated) is None:
             continue
         if code in explained:
             continue
-        if plain.casefold() not in updated.casefold():
-            updated = re.sub(rf"\b{re.escape(code)}\b", plain, updated)
+        tail = gloss_tail(code)
+        if tail and not _gloss_already(updated, code):
+            updated = re.sub(
+                rf"\b{re.escape(code)}\b(?:\s*\(([^)]*)\))?",
+                lambda match, code=code, tail=tail: (
+                    f"{code} ({tail}, {match.group(1).strip()})"
+                    if match.group(1)
+                    else f"{code} ({tail})"
+                ),
+                updated,
+                count=1,
+            )
         explained.add(code)
     shorts = (
         ("MAUDE", "the FDA's public database of device problem reports"),

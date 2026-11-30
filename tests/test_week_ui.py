@@ -189,9 +189,12 @@ def test_the_ticket_page_file_button_shows_a_banner(monkeypatch):
         app = _click_key(app, "show-me")
         app = _click_key(app, "ticket-action-W1-roche")
         app = _click_key(app, "jira-ticket-W1-roche")
-        links = app.session_state.get("jira_notice_links") or []
+        notice = app.session_state.get("jira_ticket_notice") or {}
+        links = notice.get("links") or []
+        assert notice.get("id") == "W1-roche"
         assert any(str(key).startswith("INV-") for key, _url in links)
         assert "Created" in _success_text(app)
+        assert "Created 2" not in _success_text(app)
         assert "session" not in app.session_state.get("jira_keys", {})
     finally:
         _fresh_ledger()
@@ -817,11 +820,158 @@ def test_show_me_does_not_file_and_resolve_closes_the_session_issue(monkeypatch)
         app.session_state["jira_keys"][f"{scenario_id}:W1-roche"] = "INV-55"
         app = _click_key(app, "jira-resolve")
         assert site._by_key("INV-55")["status"] == "Done"
+        banner = _success_text(app)
+        assert "Closed" in banner
+        assert "INV-55" in banner
         links = app.session_state.get("jira_notice_links") or []
         assert any(key == "INV-55" for key, _url in links)
         assert "Roche ticket from week 1" not in _visible(app)
         app.session_state["finished"] = True
         app.run()
         assert "Roche ticket from week 1" not in _visible(app)
+        assert "INV-55" in _success_text(app)
+    finally:
+        _fresh_ledger()
+
+
+def test_notice_counts_match_the_keys_and_a_full_day_is_a_plain_sentence():
+    from app.streamlit_app import JIRA_PAUSED, _notice_from_results
+
+    text, links = _notice_from_results(
+        [
+            {"ok": True, "action": "already", "key": "INV-1", "url": "https://example/INV-1"},
+            {"ok": True, "action": "already", "key": "INV-1", "url": "https://example/INV-1"},
+            {"ok": True, "action": "already", "key": "", "url": ""},
+            {"ok": True, "action": "reused", "key": "INV-2", "url": ""},
+            {"ok": True, "action": "skipped", "key": "INV-3", "url": "https://example/INV-3"},
+        ]
+    )
+    assert "Already in Jira 3" in text
+    assert [key for key, _url in links] == ["INV-1", "INV-2", "INV-3"]
+    paused, empty = _notice_from_results(
+        [{"ok": False, "action": "rate-limited", "scope": "daily-writes", "key": "", "limit": 600}]
+    )
+    assert paused == JIRA_PAUSED
+    assert empty == []
+    assert "Sending to Jira" not in paused
+    one, _links = _notice_from_results(
+        [{"ok": True, "action": "transitioned", "to": "Done", "key": "INV-55", "url": "https://example/INV-55"}]
+    )
+    assert one.startswith("Closed 1 ticket: INV-55")
+    two, _links = _notice_from_results(
+        [
+            {"ok": True, "action": "transitioned", "to": "Done", "key": "INV-92", "url": ""},
+            {"ok": True, "action": "transitioned", "to": "Done", "key": "INV-93", "url": ""},
+        ]
+    )
+    assert two.startswith("Closed 2 tickets: INV-92 INV-93")
+
+
+def test_a_full_sandbox_does_not_show_send_progress(monkeypatch):
+    import json
+
+    from invalid_agent.integrations.jira import DAILY_WRITE_LIMIT, utc_day
+    from app.streamlit_app import JIRA_PAUSED
+    from test_jira_board import MemorySite
+
+    path = ROOT / "out" / "jira_write_ledger.json"
+    _fresh_ledger()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"date": utc_day(), "writes": DAILY_WRITE_LIMIT}), encoding="utf-8")
+        _set_jira(monkeypatch, passcode=None)
+        site = MemorySite()
+        _patch_jira_transport(monkeypatch, site)
+        _scenario, _frame, app = _boot(monkeypatch)
+        _set_jira(monkeypatch, passcode=None)
+        app.run()
+        app = _click_key(app, "jira-sync-plan")
+        assert _success_text(app) == JIRA_PAUSED
+        assert "Sending to Jira (" not in _visible(app)
+        assert site.issues == []
+    finally:
+        _fresh_ledger()
+
+
+def test_a_list_banner_stays_off_the_ticket_and_survives_show_me(monkeypatch):
+    from test_jira_board import MemorySite
+
+    _fresh_ledger()
+    try:
+        _set_jira(monkeypatch, passcode=None)
+        site = MemorySite()
+        _patch_jira_transport(monkeypatch, site)
+        _scenario, _frame, app = _boot(monkeypatch)
+        _set_jira(monkeypatch, passcode=None)
+        app.run()
+        app = _click_key(app, "jira-sync-plan")
+        banner = _success_text(app)
+        assert banner.strip()
+        app = _click_key(app, "show-me")
+        assert _success_text(app) == banner
+        app.session_state["jira_notice"] = "Created 2 · Already in Jira 1"
+        app.session_state["jira_notice_source"] = "plan"
+        app.session_state["jira_notice_week"] = 1
+        app.session_state["jira_notice_scope"] = "list"
+        app.session_state["jira_notice_links"] = [("INV-92", "https://example/INV-92"), ("INV-93", "https://example/INV-93")]
+        app.query_params["ticket"] = "W1-roche"
+        app.run()
+        visible = _visible(app) + _success_text(app)
+        assert "Created 2 · Already in Jira 1" not in visible
+        assert "INV-92" not in visible
+        app.session_state["jira_ticket_notice"] = {
+            "id": "W1-roche",
+            "text": "Created 1",
+            "links": [("INV-40", "https://example/INV-40")],
+            "week": 1,
+        }
+        app.run()
+        assert "Created 1" in _success_text(app)
+        assert "INV-40" in _visible(app) or "INV-40" in _success_text(app)
+        assert "Created 2 · Already in Jira 1" not in _success_text(app)
+    finally:
+        _fresh_ledger()
+
+
+def test_a_leftover_jira_busy_flag_does_not_stick_on_the_ticket(monkeypatch):
+    from test_jira_board import MemorySite
+
+    _fresh_ledger()
+    try:
+        _set_jira(monkeypatch, passcode=None)
+        _patch_jira_transport(monkeypatch, MemorySite())
+        _scenario, _frame, app = _boot(monkeypatch)
+        _set_jira(monkeypatch, passcode=None)
+        app = _click_key(app, "show-me")
+        app.session_state["jira_busy"] = "plan"
+        app.session_state["jira_job"] = ""
+        app.run()
+        assert app.session_state.get("jira_busy") in {"", None}
+        app.query_params["ticket"] = "W1-roche"
+        app.run()
+        button = next(item for item in app.button if item.key == "jira-ticket-W1-roche")
+        assert button.disabled is False
+    finally:
+        _fresh_ledger()
+
+
+def test_an_in_flight_jira_run_disables_every_jira_button(monkeypatch):
+    from test_jira_board import MemorySite
+
+    _fresh_ledger()
+    try:
+        _set_jira(monkeypatch, passcode=None)
+        _patch_jira_transport(monkeypatch, MemorySite())
+        _scenario, _frame, app = _boot(monkeypatch)
+        _set_jira(monkeypatch, passcode=None)
+        app = _click_key(app, "show-me")
+        app.session_state["jira_busy"] = "plan"
+        app.session_state["jira_job"] = ""
+        app.run()
+        jira_buttons = [button for button in app.button if str(button.key or "").startswith("jira-")]
+        assert len(jira_buttons) >= 2
+        assert all(button.disabled for button in jira_buttons)
+        assert app.session_state.get("jira_busy") in {"", None}
+        assert app.session_state.get("jira_running") in {"", None}
     finally:
         _fresh_ledger()

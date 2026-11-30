@@ -716,7 +716,11 @@ def threshold_sentence(facts: dict[str, Any]) -> str:
         f"{row['name']} {float(row['share']) * 100:.2f}% ({int(row['invalid'])} of {int(row['total'])})"
         for row in flagged
     ) or "none"
-    few = ", ".join(f"{row['name']} ({int(row['total'])} reports)" for row in small[:6]) or "none"
+    few = ", ".join(
+        f"{row['name']} {float(row['share']) * 100:.2f}% "
+        f"({int(row['invalid'])} of {int(row['total'])}, too few reports to judge)"
+        for row in small[:6]
+    ) or "none"
     return f"Over 1% with enough reports: {over}. Too few reports to judge: {few}."
 
 

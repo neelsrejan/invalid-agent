@@ -45,6 +45,7 @@ with checkout(_SRC):
         PUBLIC_BANNER,
         gloss_once,
         gloss_seen_for_banner,
+        gloss_tail,
         code_phrase,
         plain_case_label,
         unexplained_jargon,
@@ -424,7 +425,8 @@ def _review_title(week: int, company: str, plain: str) -> str:
 
 
 def _cause_plain(code: str) -> str:
-    return f"Data alert: {code_phrase(code)}"
+    tail = gloss_tail(code) or code_phrase(code)
+    return f"Data alert: {tail} ({code})"
 
 
 def _widget_key(*parts: object) -> str:
@@ -600,7 +602,7 @@ def _render_ticket(ticket_id: str, rows: list[tuple[Path, dict, str]]) -> None:
     st.markdown(f"**Id.** {ticket_id}")
     st.markdown(f"**Company.** {item.get('company') or ''}")
     _jira_ticket_button(item)
-    _show_jira_banner("file")
+    _show_ticket_banner(ticket_id)
     st.markdown(f"**Title.** {item.get('title') or ''}")
     st.markdown(f"**Status.** {item.get('status') or 'Open'}")
     st.markdown(f"**Opened.** Week {int(item.get('week') or 0)}")
@@ -700,6 +702,10 @@ def _ticket_description(item: dict) -> str:
 
 
 JIRA_SPINNER = "Sending to Jira..."
+JIRA_PAUSED = (
+    "Jira is paused for today (too many test tickets). "
+    "Everything is still saved in the app and Jira will take new tickets again tomorrow."
+)
 
 
 def _progress_label(done: int, total: int) -> str:
@@ -727,10 +733,11 @@ class _JiraPace:
         self.box.update(label="Jira was not updated", state="error")
 
 
-def _remember_notice(text: str, source: str, links: list | None = None) -> None:
+def _remember_notice(text: str, source: str, links: list | None = None, *, scope: str = "list") -> None:
     st.session_state.jira_notice = str(text or "")
     st.session_state.jira_notice_week = int(st.session_state.get("story_week") or 0)
     st.session_state.jira_notice_source = source
+    st.session_state.jira_notice_scope = scope or "list"
     if links is None:
         if not text:
             st.session_state.jira_notice_links = []
@@ -738,19 +745,42 @@ def _remember_notice(text: str, source: str, links: list | None = None) -> None:
         st.session_state.jira_notice_links = list(links)
 
 
+def _remember_ticket_notice(ticket_id: str, text: str, links: list | None = None) -> None:
+    st.session_state.jira_ticket_notice = {
+        "id": str(ticket_id or ""),
+        "text": str(text or ""),
+        "links": list(links or []),
+        "week": int(st.session_state.get("story_week") or 0),
+    }
+
+
+def _clear_jira_notice() -> None:
+    st.session_state.jira_notice = ""
+    st.session_state.jira_notice_week = 0
+    st.session_state.jira_notice_source = ""
+    st.session_state.jira_notice_links = []
+    st.session_state.jira_notice_scope = "list"
+    st.session_state.jira_ticket_notice = {}
+
+
 def _drop_stale_notice(week: int) -> None:
     stored = int(st.session_state.get("jira_notice_week") or 0)
     if stored and stored != int(week):
-        st.session_state.jira_notice = ""
-        st.session_state.jira_notice_week = 0
-        st.session_state.jira_notice_source = ""
-        st.session_state.jira_notice_links = []
+        _clear_jira_notice()
+
+
+def _take_key(bucket: list[tuple[str, str]], key: str, url: str) -> None:
+    if key and all(existing != key for existing, _url in bucket):
+        bucket.append((key, url))
 
 
 def _notice_from_results(results: list[dict], extras: list[str] | None = None) -> tuple[str, list[tuple[str, str]]]:
-    """Summarize a Jira run as counts plus the keys, instead of one line per issue."""
-    created = updated = already = failed = 0
-    links: list[tuple[str, str]] = []
+    """Summarize a Jira run. Each count is the number of keys listed for it."""
+    created: list[tuple[str, str]] = []
+    updated: list[tuple[str, str]] = []
+    already: list[tuple[str, str]] = []
+    closed: list[tuple[str, str]] = []
+    failed = 0
     calm = ""
     for result in results:
         if result.get("supported") is False or (result.get("supported") is True and not result.get("key")):
@@ -758,73 +788,104 @@ def _notice_from_results(results: list[dict], extras: list[str] | None = None) -
         action = str(result.get("action") or "")
         key = str(result.get("key") or "")
         url = str(result.get("url") or "")
-        if key and all(existing != key for existing, _url in links):
-            links.append((key, url))
         if action == "rate-limited":
             failed += 1
             scope = str(result.get("scope") or "")
             limit = int(result.get("limit") or 0)
             if scope == "daily-writes":
-                calm = "Today's Jira sandbox is full. These tickets stay in the app until tomorrow."
+                calm = JIRA_PAUSED
             elif scope == "session-writes":
                 calm = "This session has used its Jira writes. These tickets stay in the app."
             elif scope == "daily":
-                calm = f"Jira daily create limit is {limit or 80}. No further issues were filed."
+                calm = f"Jira daily create limit is {limit or 150}. No further issues were filed."
             else:
                 calm = f"Jira create limit for this session is {limit or 25}. No further issues were filed."
             continue
-        if not result.get("ok"):
-            failed += 1
+        if not result.get("ok") or not key:
+            if not result.get("ok"):
+                failed += 1
             continue
-        if action == "created":
-            created += 1
+        done = action == "transitioned" and str(result.get("to") or "") == "Done"
+        if "moved to Done" in action:
+            done = True
+        if done:
+            _take_key(closed, key, url)
+        elif action == "created":
+            _take_key(created, key, url)
         elif action in {"skipped", "reused", "already"}:
-            already += 1
-        elif key:
-            updated += 1
+            _take_key(already, key, url)
         else:
-            failed += 1
+            _take_key(updated, key, url)
     parts = []
+    if closed:
+        names = " ".join(key for key, _url in closed)
+        noun = "ticket" if len(closed) == 1 else "tickets"
+        parts.append(f"Closed {len(closed)} {noun}: {names}")
     if created:
-        parts.append(f"Created {created}")
+        parts.append(f"Created {len(created)}")
     if updated:
-        parts.append(f"Updated {updated}")
+        parts.append(f"Updated {len(updated)}")
     if already:
-        parts.append(f"Already in Jira {already}")
-    if failed:
+        parts.append(f"Already in Jira {len(already)}")
+    if failed and not calm:
         parts.append(f"Not updated {failed}")
-    summary = " · ".join(parts) or "Jira was not updated. The ticket stays in the app."
-    if calm:
-        summary = f"{summary} {calm}"
+    if calm and not parts:
+        summary = calm
+    else:
+        summary = " · ".join(parts) or "Jira was not updated. The ticket stays in the app."
+        if calm:
+            summary = f"{summary} {calm}"
     if extras:
         summary = f"{summary} {' '.join(extra for extra in extras if extra)}"
+    links = closed + created + updated + already
     return summary, links
 
 
-def _finish_jira(results: list[dict], source: str, extras: list[str] | None = None) -> None:
+def _finish_jira(
+    results: list[dict],
+    source: str,
+    extras: list[str] | None = None,
+    *,
+    ticket_id: str = "",
+) -> None:
     summary, links = _notice_from_results(results, extras)
-    _remember_notice(summary, source, links)
+    if ticket_id:
+        _remember_ticket_notice(ticket_id, summary, links)
+        return
+    _remember_notice(summary, source, links, scope="list")
 
 
 def _jira_click(label: str, key: str, job: str) -> bool:
-    """Arm a Jira button, then run it on the next pass with the button disabled.
+    """Arm a Jira button, then run it on the next pass with every Jira button disabled.
 
-    The click only stores the job. The following run does the work, so a second
-    click while the first is in flight cannot start another send.
+    The click only stores the job. The following run does the work. ``jira_running``
+    refuses a second start if this run is already sending.
     """
     busy = str(st.session_state.get("jira_busy") or "")
-    if st.button(label, key=key, disabled=bool(busy)) and not busy:
+    if st.button(label, key=key, disabled=bool(busy)) and not busy and not st.session_state.get("jira_running"):
         st.session_state.jira_busy = job
         st.session_state.jira_job = job
         st.rerun()
-    if busy == job and st.session_state.get("jira_job") == job:
+    if busy == job and st.session_state.get("jira_job") == job and not st.session_state.get("jira_running"):
         st.session_state.jira_job = ""
+        st.session_state.jira_running = job
         return True
     return False
 
 
 def _end_jira_job() -> None:
     st.session_state.jira_busy = ""
+    st.session_state.jira_running = ""
+
+
+def _sandbox_paused() -> bool:
+    """True when creates and syncs have used the daily budget."""
+    if _jira_is_owner():
+        return False
+    with checkout(_SRC):
+        from invalid_agent.integrations.jira import utc_day
+
+    return not _ledger_for(utc_day()).allow()
 
 
 def _mark_carried_done(results: list[dict]) -> None:
@@ -853,6 +914,9 @@ def _show_jira_banner(source: str) -> None:
     notice = str(st.session_state.get("jira_notice") or "").strip()
     week = int(st.session_state.get("story_week") or 0)
     stored = int(st.session_state.get("jira_notice_week") or 0)
+    scope = str(st.session_state.get("jira_notice_scope") or "list")
+    if scope not in {"", "list"}:
+        return
     if not notice or st.session_state.get("jira_notice_source") != source:
         return
     if stored and stored != week:
@@ -870,6 +934,25 @@ def _show_jira_banner(source: str) -> None:
             st.markdown(", ".join(lines))
     else:
         st.markdown(", ".join(lines))
+
+
+def _show_ticket_banner(ticket_id: str) -> None:
+    notice = st.session_state.get("jira_ticket_notice") or {}
+    if not isinstance(notice, dict) or str(notice.get("id") or "") != str(ticket_id):
+        return
+    text = str(notice.get("text") or "").strip()
+    if not text:
+        return
+    week = int(st.session_state.get("story_week") or 0)
+    stored = int(notice.get("week") or 0)
+    if stored and stored != week:
+        return
+    st.success(text)
+    links = list(notice.get("links") or [])
+    if not links:
+        return
+    lines = [f"[{key}]({url})" if url else str(key) for key, url in links]
+    st.markdown(", ".join(lines))
 
 
 def _blank_preview(rows: list) -> list:
@@ -909,7 +992,7 @@ def _record_jira(result: dict, phrase: str) -> str:
         if scope == "daily":
             return f"Jira daily create limit is {limit}. No further issues were filed."
         if scope == "daily-writes":
-            return "Today's Jira sandbox is full. These tickets stay in the app until tomorrow."
+            return JIRA_PAUSED
         if scope == "session-writes":
             return "This session has used its Jira writes. These tickets stay in the app."
         return f"Jira create limit for this session is {limit}. No further issues were filed."
@@ -931,9 +1014,15 @@ def _record_jira(result: dict, phrase: str) -> str:
     return "Jira was not updated. The ticket stays in the app."
 
 
-def _file_tickets(items: list[dict]) -> None:
+def _file_tickets(items: list[dict], *, notice_for: str = "") -> None:
     if not _jira_write_allowed():
         _remember_notice("Jira isn't configured. These tickets stay in the app.", "file")
+        return
+    if _sandbox_paused():
+        if notice_for:
+            _remember_ticket_notice(notice_for, JIRA_PAUSED, [])
+        else:
+            _remember_notice(JIRA_PAUSED, "file", [])
         return
     board = _jira_board()
     if board is None:
@@ -941,14 +1030,14 @@ def _file_tickets(items: list[dict]) -> None:
         return
     pace = _JiraPace(len(items) or 1)
     try:
-        _file_tickets_body(board, items, pace)
+        _file_tickets_body(board, items, pace, notice_for=notice_for)
         pace.close()
     except Exception:
         pace.fail()
         _remember_notice("Jira was not updated. The ticket stays in the app.", "file", [])
 
 
-def _file_tickets_body(board, items: list[dict], pace: _JiraPace | None = None) -> None:
+def _file_tickets_body(board, items: list[dict], pace: _JiraPace | None = None, *, notice_for: str = "") -> None:
     results = []
     case_id = str(st.session_state.get("scenario_id") or "")
     for item in items:
@@ -970,7 +1059,7 @@ def _file_tickets_body(board, items: list[dict], pace: _JiraPace | None = None) 
         if pace:
             pace.tick()
     _save_writes(board)
-    _finish_jira(results, "file")
+    _finish_jira(results, "file", ticket_id=notice_for)
 
 
 def _jira_file_button(item: dict) -> None:
@@ -991,7 +1080,7 @@ def _jira_ticket_button(item: dict) -> None:
     ticket_id = str(item.get("id") or "")
     if _jira_click("File in Jira", f"jira-ticket-{ticket_id}", f"file:{ticket_id}"):
         try:
-            _file_tickets([item])
+            _file_tickets([item], notice_for=ticket_id)
         finally:
             _end_jira_job()
         st.rerun()
@@ -1049,6 +1138,9 @@ def _sync_drafts(view: dict) -> None:
     board = _jira_board()
     if board is None:
         _remember_notice("Jira isn't configured. These tickets stay in the app.", "drafts")
+        return
+    if _sandbox_paused():
+        _remember_notice(JIRA_PAUSED, "drafts", [])
         return
     companies = _company_items(view)
     pace = _JiraPace(len(companies) or 1)
@@ -1113,6 +1205,9 @@ def _sync_findings(view: dict) -> None:
     if board is None:
         _remember_notice("Jira isn't configured. These tickets stay in the app.", "findings")
         return
+    if _sandbox_paused():
+        _remember_notice(JIRA_PAUSED, "findings", [])
+        return
     items = _cause_items(view)
     pace = _JiraPace(len(items) or 1)
     try:
@@ -1167,12 +1262,14 @@ def _sync_resolution(view: dict) -> None:
         _remember_notice("Jira isn't configured. These tickets stay in the app.", "resolve")
         return
     targets = _company_items(view) + _cause_items(view)
-    pace = _JiraPace(len(targets) or 1)
+    pace = None if _sandbox_paused() else _JiraPace(len(targets) or 1)
     try:
         _sync_resolution_body(board, view, pace)
-        pace.close()
+        if pace:
+            pace.close()
     except Exception:
-        pace.fail()
+        if pace:
+            pace.fail()
         _remember_notice("Jira was not updated. The ticket stays in the app.", "resolve", [])
 
 
@@ -1338,7 +1435,7 @@ def _render_jira_activity() -> None:
         with st.expander("Mark this browser as the owner (optional)"):
             st.caption("A visitor can still file tickets. The owner mark keeps those tickets out of the weekly cleanup.")
             st.text_input("Owner passcode", type="password", key="jira-owner-passcode")
-            if st.button("Use owner session", key="jira-unlock"):
+            if st.button("Use owner session", key="jira-unlock", disabled=bool(st.session_state.get("jira_busy"))):
                 _unlock_jira_writes()
                 st.rerun()
     _show_jira_banner("passcode")
@@ -1358,7 +1455,11 @@ def _render_jira_activity() -> None:
             st.caption(
                 "Ticket status from Jira. " + ", ".join(f"{task_id} is {name}" for task_id, name in shown.items())
             )
-    if st.session_state.get("jira_plan_keys") and st.button("Refresh from Jira", key="jira-refresh-status"):
+    if st.session_state.get("jira_plan_keys") and st.button(
+        "Refresh from Jira",
+        key="jira-refresh-status",
+        disabled=bool(st.session_state.get("jira_busy")),
+    ):
         _refresh_plan_status(force=True)
         st.rerun()
     rows = list(st.session_state.get("jira_activity") or [])
@@ -1439,7 +1540,7 @@ def _render_talk(view: dict, beat_id: str, week: int, rules_only: bool) -> None:
     prompts = example_prompts(view, beat_id if beat_id != "done" else "wrap")
     st.caption("Or try one of these.")
     for index, prompt in enumerate(prompts):
-        if st.button(_say(prompt), key=f"ex-{beat_id}-{index}"):
+        if st.button(prompt, key=f"ex-{beat_id}-{index}"):
             _apply_talk(prompt, view, beat_id, week, rules_only)
             st.rerun()
     last = st.session_state.get("last_reply") or {}
@@ -1674,7 +1775,7 @@ def _render_closeout_charts(view: dict, scenario: dict, week: int) -> None:
 def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
     with checkout(_SRC):
         from invalid_agent.ui.audit import closeout_card, hints_for
-        from invalid_agent.ui.plain import code_plain
+        from invalid_agent.ui.plain import code_note
     facts = view.get("explore") or {}
     for line in hints_for(step_id):
         st.markdown(_say(line))
@@ -1753,11 +1854,11 @@ def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
                     st.markdown(key)
             tied = bundle.get("tied") or []
             if tied:
-                names = " or ".join(code_plain(str(code)) for code in tied)
-                causes = f"{names} (tied at {int(bundle.get('tie_count') or 0)})"
+                note = f"tied at {int(bundle.get('tie_count') or 0)}"
+                causes = " or ".join(code_note(str(code), note) for code in tied)
             else:
                 causes = ", ".join(
-                    f"{code_plain(str(cause['code']))} ({int(cause['count'])})" for cause in bundle["causes"]
+                    code_note(str(cause["code"]), str(int(cause["count"]))) for cause in bundle["causes"]
                 )
             st.markdown(
                 _say(
@@ -1852,15 +1953,15 @@ def _nav(week: int, beat: int, finished: bool, view: dict) -> None:
     back, forward = st.columns(2)
     with back:
         if st.button("Back", key="back", disabled=week == 1 and not finished):
+            leaving = False
             if finished:
                 st.session_state.finished = False
             elif week > 1:
                 st.session_state.story_week = week - 1
                 st.session_state.beat = 0
-            st.session_state.jira_notice = ""
-            st.session_state.jira_notice_week = 0
-            st.session_state.jira_notice_source = ""
-            st.session_state.jira_notice_links = []
+                leaving = True
+            if leaving:
+                _clear_jira_notice()
             st.rerun()
     with forward:
         if finished:
@@ -1880,11 +1981,8 @@ def _nav(week: int, beat: int, finished: bool, view: dict) -> None:
             if not _part_done(week, step.id):
                 return
             _log_week_tickets(view, week)
-            st.session_state.jira_notice = ""
-            st.session_state.jira_notice_week = 0
-            st.session_state.jira_notice_source = ""
-            st.session_state.jira_notice_links = []
             if week < 4:
+                _clear_jira_notice()
                 st.session_state.story_week = week + 1
                 st.session_state.beat = 0
                 st.session_state.unlocked_week = max(int(st.session_state.unlocked_week), week + 1)
@@ -1932,6 +2030,9 @@ def _sync_plan(view: dict, scenario: dict, week: int) -> None:
     plan = build_plan(scenario, top, story_week)
     risks = build_risks(top, story_week)
     notes = week_notes(plan, risks, story_week)
+    if _sandbox_paused():
+        _remember_notice(JIRA_PAUSED, "plan", [])
+        return
     tasks = list(plan["tasks"])
     pace = _JiraPace(len(tasks) or 1)
     try:
@@ -1955,7 +2056,7 @@ def _sync_plan(view: dict, scenario: dict, week: int) -> None:
     sprint = results[-1] if results else {}
     extras = []
     if sprint.get("supported") is False:
-        extras.append("No sprint on this site. The burndown stays on the plan.")
+        extras.append("This Jira site has no sprint, so the chart stays on the plan.")
     elif sprint.get("supported") is True:
         st.session_state.jira_sprint_name = str(sprint.get("sprint_name") or "")
     _save_writes(board)
@@ -2039,6 +2140,7 @@ def _render_guided(rows: list[tuple[Path, dict, str]], rules_only: bool) -> None
 
     if finished:
         st.subheader("You finished the four weeks")
+        _show_jira_banner(str(st.session_state.get("jira_notice_source") or ""))
         st.markdown(
             "You walked week 1 through week 4. "
             "Open tickets and flags from earlier weeks are still listed above the wrap-up if you go back."
@@ -2097,6 +2199,11 @@ def main() -> None:
         else:
             _render_guided(rows, rules_only)
     finally:
+        # A run that armed no follow-up job must not leave the Jira buttons stuck.
+        # st.rerun() and a render error both land here.
+        if not st.session_state.get("jira_job"):
+            st.session_state.jira_busy = ""
+            st.session_state.jira_running = ""
         # Lazy imports during the page run have to be stamped too, or the next
         # rerun treats them as leftovers from the previous release and reloads.
         note_imports()

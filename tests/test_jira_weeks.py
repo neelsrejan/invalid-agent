@@ -5,7 +5,11 @@ from invalid_agent.integrations.agile import close_remaining, sync_plan, week_no
 import pytest
 
 from invalid_agent.integrations.jira import (
+    CLOSE_RESERVE,
+    DAILY_CREATE_LIMIT,
+    DAILY_WRITE_LIMIT,
     SESSION_WRITE_LIMIT,
+    DailyWriteLedger,
     TicketBoard,
     cleanup_visitor_issues,
     main,
@@ -102,6 +106,95 @@ def test_delete_denied_closes_the_visitor_issue_instead(monkeypatch):
     assert issue["status"] == "Done"
     assert "inv-cleaned" in issue["labels"]
     assert "inv-visitor" in issue["labels"]
+
+
+def _plant(site, key, labels, status="To Do"):
+    site.issues.append(
+        {
+            "key": key,
+            "summary": key,
+            "labels": list(labels),
+            "status": status,
+            "type": "Task",
+            "age_days": 9,
+            "fields": {"labels": list(labels), "summary": key},
+        }
+    )
+
+
+def test_a_full_daily_ledger_still_closes_this_session(monkeypatch):
+    assert DAILY_WRITE_LIMIT == 600
+    assert DAILY_CREATE_LIMIT == 150
+    assert CLOSE_RESERVE == 120
+    site = MemorySite()
+    ledger = DailyWriteLedger(None, "2026-11-30", DAILY_WRITE_LIMIT)
+    ledger.count = DAILY_WRITE_LIMIT
+    assert ledger.allow() is False
+    board = _visitor_board(monkeypatch, site, ledger=ledger, session_id="walk3")
+    label = session_label(board.session_id)
+    _plant(site, "INV-92", ["inv-visitor", label])
+    _plant(site, "INV-93", ["inv-visitor", label])
+    _plant(site, "INV-91", ["inv-visitor", "inv-session-someoneelse"])
+    _plant(site, "INV-10", ["manufacturer-complaint"])
+    closed = board.close_session_issues()
+    assert {row["key"] for row in closed} == {"INV-92", "INV-93"}
+    assert site._by_key("INV-92")["status"] == "Done"
+    assert site._by_key("INV-93")["status"] == "Done"
+    assert site._by_key("INV-91")["status"] == "To Do"
+    assert site._by_key("INV-10")["status"] == "To Do"
+    blocked = board.file_ticket(
+        ticket_id="extra",
+        case_id="openfda_jje",
+        summary="extra",
+        description="extra",
+        creates_used=0,
+    )
+    assert blocked["action"] == "rate-limited"
+    assert blocked["scope"] == "daily-writes"
+    assert site._by_key("INV-91")["status"] == "To Do"
+    _plant(site, "INV-94", ["inv-visitor", label])
+    capped = _visitor_board(
+        monkeypatch,
+        site,
+        ledger=ledger,
+        session_id="walk3",
+        session_writes=SESSION_WRITE_LIMIT,
+    )
+    held = capped.transition("INV-94", "Done")
+    assert held["action"] == "rate-limited"
+    assert held["scope"] == "session-writes"
+    assert site._by_key("INV-94")["status"] == "To Do"
+
+
+def test_close_session_closes_a_session_labeled_protected_issue(monkeypatch):
+    site = MemorySite()
+    board = _visitor_board(monkeypatch, site, session_id="seeded")
+    label = session_label(board.session_id)
+    _plant(site, "INV-7", ["inv-visitor", label])
+    _plant(site, "INV-8", ["manufacturer-complaint"])
+    closed = board.close_session_issues()
+    assert [row["key"] for row in closed] == ["INV-7"]
+    assert site._by_key("INV-7")["status"] == "Done"
+    assert site._by_key("INV-8")["status"] == "To Do"
+    refused = board.delete_issue("INV-7")
+    assert refused["ok"] is False
+    assert refused["error"] == "protected"
+    assert any(issue["key"] == "INV-7" for issue in site.issues)
+
+
+def test_cleanup_is_not_blocked_by_a_full_daily_ledger(monkeypatch):
+    site = MemorySite()
+    ledger = DailyWriteLedger(None, "2026-11-30", DAILY_WRITE_LIMIT)
+    ledger.count = DAILY_WRITE_LIMIT
+    board = _visitor_board(monkeypatch, site, ledger=ledger, session_id="sunday")
+    label = session_label(board.session_id)
+    _plant(site, "INV-80", ["inv-visitor", label])
+    _plant(site, "INV-4", ["inv-visitor", label])
+    report = cleanup_visitor_issues(board)
+    assert report["ok"] is True
+    assert report["deleted"] == ["INV-80"]
+    assert "INV-4" in report["skipped"]
+    assert any(issue["key"] == "INV-4" for issue in site.issues)
 
 
 def test_session_write_cap_stops_a_visitor_and_not_an_owner(monkeypatch):
