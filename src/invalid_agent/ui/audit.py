@@ -232,15 +232,12 @@ def issues_for(frame: pd.DataFrame, table: list[dict[str, Any]]) -> list[dict[st
     return issues
 
 
-def _plain_core(plain: str) -> str:
-    return re.sub(r"^(?:a|an|the)\s+", "", str(plain or "").split("(")[0].strip())
-
-
 def _testimonial(company: str, cause: dict[str, Any], branch: str, others: list[str]) -> str:
     extra = f" The same reports also carry {others[0]}." if others else ""
+    plain = str(cause.get("plain") or cause.get("code") or "")
     return (
         f"Simulated note from {company}. "
-        f"The {int(cause['count'])} {cause['code']} reports ({_plain_core(cause['plain'])}) point at the {branch} branch.{extra} "
+        f"The {int(cause['count'])} reports are {plain}. They point at the {branch} branch.{extra} "
         "This note was written for the exercise and was not sent."
     )
 
@@ -267,7 +264,8 @@ def closeouts_for(frame: pd.DataFrame, table: list[dict[str, Any]]) -> list[dict
                     f"Corrective action: fix that failure on the open complaints. "
                     f"Preventive action: add a release check so it cannot ship again. "
                     f"Public statement: {company['name']} will move its invalid share of field problem reports "
-                    f"from {share * 100:.2f}% to {projected * 100:.2f}%, under the 1% line. "
+                    f"from {share * 100:.2f}% to {projected * 100:.2f}%, "
+                    f"{'under the 1% line' if projected <= THRESHOLD else 'still over the 1% line'}. "
                     "This note was written for the exercise and was not sent."
                 ),
             }
@@ -319,6 +317,14 @@ def attach(frame: pd.DataFrame) -> dict[str, Any]:
         "preview": preview_rows(frame),
         "share_line": "invalid share of field problem reports",
     }
+
+
+def closeout_card(row: dict[str, Any]) -> str:
+    """One company card: the projected rate and whether that plan is under 1%."""
+    company = str(row.get("company") or "")
+    projected = float(row.get("projected") or 0) * 100
+    standing = "gets under 1%" if row.get("under") else "stays over 1%"
+    return f"{company}. Projected invalid share {projected:.2f}%. This plan {standing}."
 
 
 def _cause_label(bundle: dict[str, Any]) -> str:

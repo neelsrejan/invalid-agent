@@ -72,10 +72,39 @@ def _named_bundle(message: str, facts: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+def _named_issue(message: str, facts: dict[str, Any]) -> dict[str, Any] | None:
+    lowered = " ".join(str(message or "").casefold().split())
+    for issue in facts.get("issues") or []:
+        company = str(issue.get("company") or "")
+        code = str(issue.get("code") or "")
+        if company and company.casefold() in lowered and code and code.casefold() in lowered:
+            return issue
+    return None
+
+
+def _named_closeout(message: str, facts: dict[str, Any]) -> dict[str, Any] | None:
+    lowered = " ".join(str(message or "").casefold().split())
+    for row in facts.get("closeouts") or []:
+        name = str(row.get("company") or "")
+        if name and name.casefold() in lowered:
+            return row
+    return None
+
+
+def _flagged_sentence(facts: dict[str, Any]) -> str:
+    names = [str(row.get("name") or "") for row in facts.get("flagged") or [] if row.get("name")]
+    if not names:
+        return "No company with enough reports is over 1%."
+    if len(names) == 1:
+        return f"{names[0]} is over 1%."
+    if len(names) == 2:
+        return f"{names[0]} and {names[1]} are over 1%."
+    return f"{', '.join(names[:-1])}, and {names[-1]} are over 1%."
+
+
 def chip_reply(message: str, facts: dict[str, Any], step_id: str) -> str | None:
     """Answer a suggested chip from the table. A chip never gets the mismatch line."""
     from invalid_agent.ui.audit import prompts_for
-    from invalid_agent.ui.plain import code_phrase
 
     cleaned = " ".join(str(message or "").casefold().split()).rstrip("?.")
     known = {" ".join(prompt.casefold().split()).rstrip("?.") for prompt in prompts_for(step_id, facts)}
@@ -83,10 +112,7 @@ def chip_reply(message: str, facts: dict[str, Any], step_id: str) -> str | None:
         return None
     bundle = _named_bundle(cleaned, facts)
     if bundle and "under 1" in cleaned and "cause" in cleaned:
-        parts = [
-            f"{cause['code']} ({code_phrase(str(cause['code']))})"
-            for cause in bundle.get("causes") or []
-        ]
+        parts = [code_plain(str(cause["code"])) for cause in bundle.get("causes") or []]
         if parts:
             return f"{bundle['name']} needs {' and '.join(parts)} to get under 1%."
     if bundle and "biggest invalid" in cleaned:
@@ -96,12 +122,33 @@ def chip_reply(message: str, facts: dict[str, Any], step_id: str) -> str | None:
             code = str(top.get("code") or "")
             return (
                 f"The biggest invalid category for {bundle['name']} is "
-                f"{code} ({code_phrase(code)}), {int(top.get('count') or 0)} reports."
+                f"{code_plain(code)}, {int(top.get('count') or 0)} reports."
             )
     if "how many" in cleaned and ("complaint" in cleaned or "report" in cleaned or "dataset" in cleaned):
         from invalid_agent.ui.explore import total_answer
 
         return total_answer(facts)
+    if "which companies are over 1" in cleaned:
+        return _flagged_sentence(facts)
+    issue = _named_issue(cleaned, facts)
+    if issue and "root cause" in cleaned:
+        plain = str(issue.get("plain") or code_plain(str(issue.get("code") or "")))
+        return (
+            f"The most likely root cause for {issue['company']} is {plain}. "
+            f"It points at the {issue.get('branch') or 'unassigned'} branch."
+        )
+    if issue and "co-reported" in cleaned:
+        others = [str(item) for item in (issue.get("co_reported") or []) if str(item).strip()]
+        plain = str(issue.get("plain") or code_plain(str(issue.get("code") or "")))
+        if not others:
+            return f"{issue['company']} {plain} has no other label on those reports."
+        return f"The labels co-reported with {issue['company']} {plain} are {', '.join(others)}."
+    if "plan" in cleaned and "under 1" in cleaned:
+        row = _named_closeout(cleaned, facts)
+        if row:
+            projected = float(row.get("projected") or 0) * 100
+            standing = "gets under 1%" if row.get("under") else "stays over 1%"
+            return f"{row['company']}'s plan {standing}. The projected invalid share is {projected:.2f}%."
     _finding, sentence = show_me_fact({"explore": facts}, step_id)
     return sentence or "The table did not load."
 

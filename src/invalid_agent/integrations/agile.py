@@ -31,13 +31,17 @@ def sync_plan(
     review: str,
     retro: str,
     creates_used: int,
+    on_progress: Any | None = None,
 ) -> list[dict[str, Any]]:
     """File this week's plan tasks, then points, acceptance lines, notes, and a sprint."""
     results: list[dict[str, Any]] = []
     used = int(creates_used)
     keys: list[tuple[str, str]] = []
     epic_key = ""
-    for task in tasks:
+    total = len(tasks)
+    for index, task in enumerate(tasks, start=1):
+        if on_progress:
+            on_progress(index, total)
         points = story_points(task)
         ticket_id = f"plan-{task['id']}"
         acceptance = gherkin_for_task(task, tasks)
