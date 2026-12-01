@@ -545,7 +545,7 @@ def _slug(owner: str) -> str:
     return "".join(ch if ch.isalnum() else "_" for ch in owner)
 
 
-def swimlane_markdown(plan: dict[str, Any], week: int) -> str:
+def swimlane_markdown(plan: dict[str, Any], week: int, *, full_names: bool = False) -> str:
     grid = raci(plan, week)
     if not grid:
         return "No tasks are on the plan for this week.\n"
@@ -554,10 +554,20 @@ def swimlane_markdown(plan: dict[str, Any], week: int) -> str:
     header = "| Owner | " + " | ".join(f"Week {slot}" for slot in weeks) + " |"
     rule = "| --- | " + " | ".join("---" for _ in weeks) + " |"
     rows = [
-        "| " + owner + " | " + " | ".join(grid[slot][owner] for slot in weeks) + " |"
+        "| " + owner + " | " + " | ".join(_role_cell(grid[slot][owner], full_names) for slot in weeks) + " |"
         for owner in owners
     ]
     return "\n".join([header, rule, *rows, ""])
+
+
+def _role_cell(cell: str, full_names: bool) -> str:
+    if not full_names:
+        return cell
+    words = {"R": "Responsible", "A": "Accountable", "C": "Consulted", "I": "Informed"}
+    parts = str(cell).split("/")
+    if parts and all(part in words for part in parts):
+        return "/".join(words[part] for part in parts)
+    return cell
 
 
 def swimlane_mermaid(plan: dict[str, Any], week: int) -> str:
@@ -585,6 +595,6 @@ def downloads(
         ("Download the task list", "wbs.csv", "text/csv", wbs_csv(plan, sched, week)),
         ("Download the risk log", "raid.md", "text/markdown", raid_markdown(plan, risks, week)),
         ("Download the change log", "change_log.md", "text/markdown", change_log_markdown(history)),
-        ("Download the project file", "plan.xml", "application/xml", mspdi_xml(plan, sched)),
+        ("Download the project plan", "plan.xml", "application/xml", mspdi_xml(plan, sched)),
     ]
     return [(label, name, mime, text.encode("utf-8")) for label, name, mime, text in rows]

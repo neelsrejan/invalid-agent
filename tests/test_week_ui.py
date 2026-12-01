@@ -114,7 +114,7 @@ def test_action_items_follow_the_goal_and_link_to_a_ticket(monkeypatch):
     view = build_week_view(scenario, frame, 2)
     app = _click_key(app, "next")
     visible = _visible(app)
-    assert "Still open from earlier weeks" in visible
+    assert "Still to do from earlier weeks" in visible
     assert "Draft requests to manufacturers (from the independent data reviewer, not sent)" in visible
     assert "W1 (Independent review to Roche): Data alert: field validity issue above 1%" in visible
     assert "independent reviewer of the public field data" in visible
@@ -364,7 +364,7 @@ def test_practice_closeout_draws_the_rate_chart_and_the_plan(monkeypatch):
     assert "Download the task list" in visible
     assert "Download the risk log" in visible
     assert "Download the change log" in visible
-    assert "Download the project file" in visible
+    assert "Download the project plan" in visible
     assert "does not draw a weekly invalid-rate chart" not in visible
     specs = _plotly_specs(app)
     keys = {key for key, _spec in specs}
@@ -607,7 +607,7 @@ def test_a_rerun_does_not_read_jira_status(monkeypatch):
 
     app = _click_key(app, "jira-refresh-status")
     assert len(status_gets()) == 1
-    assert "T1 (task 1) is To Do" in _visible(app)
+    assert "Task 1 is To Do" in _visible(app)
     app.run()
     assert len(status_gets()) == 1
     app = _click_key(app, "jira-refresh-status")
@@ -664,7 +664,7 @@ def test_plan_status_does_not_follow_the_next_case(monkeypatch):
     assert not app.exception, app.exception
     visible = _visible(app)
     assert "AlphaOnly" in visible
-    assert "week 4 from Jira" in visible
+    assert "points on the plan are Done" in visible
     app.session_state["scenario_id"] = "drift_clear"
     app.run()
     assert not app.exception, app.exception
@@ -830,7 +830,8 @@ def test_show_me_does_not_file_and_resolve_closes_the_session_issue(monkeypatch)
         assert site._by_key("INV-55")["status"] == "Done"
         banner = _success_text(app)
         assert "Closed" in banner
-        assert "INV-55" in banner
+        assert "of your" in banner
+        assert "INV-55" not in banner
         links = app.session_state.get("jira_notice_links") or []
         assert any(key == "INV-55" for key, _url in links)
         assert "Roche ticket from week 1" not in _visible(app)
@@ -844,6 +845,75 @@ def test_show_me_does_not_file_and_resolve_closes_the_session_issue(monkeypatch)
         _fresh_ledger()
 
 
+def test_resolve_counts_every_ticket_this_session_created():
+    import streamlit as st
+
+    from app.streamlit_app import _resolve_against_session
+
+    st.session_state.jira_activity = [{"key": f"INV-{number}", "action": "created"} for number in range(150, 168)]
+    st.session_state.jira_key_status = {f"INV-{number}": "Done" for number in range(150, 159)}
+    text = _resolve_against_session("Closed 9 of your 9 tickets. 0 are still open.", [])
+    assert text == "Closed 9 of your 18 tickets. 9 are still open."
+
+
+def test_a_capped_resolve_keeps_the_reason_in_the_notice():
+    import streamlit as st
+
+    from app.streamlit_app import _SESSION_CAP_ONLY, _resolve_against_session
+
+    st.session_state.jira_activity = [{"key": f"INV-{number}", "action": "created"} for number in range(150, 168)]
+    st.session_state.jira_key_status = {f"INV-{number}": "Done" for number in range(150, 159)}
+    text = _resolve_against_session(_SESSION_CAP_ONLY, [])
+    assert "Nothing was sent to Jira" in text
+    assert "Closed 9 of your 18 tickets" in text
+
+
+def test_start_over_returns_to_week_one_and_keeps_jira_keys(monkeypatch):
+    _scenario, _frame, app = _boot(monkeypatch)
+    keys = {"case:W1-roche": "INV-9"}
+    plan_keys = {"T1": "INV-10"}
+    statuses = {"INV-9": "Done"}
+    app.session_state["unlocked_week"] = 4
+    app.session_state["story_week"] = 4
+    app.session_state["finished"] = True
+    app.session_state["done_parts"] = ["1:eda", "4:closeout"]
+    app.session_state["open_items"] = [
+        {"id": "W1-roche", "week": 1, "kind": "ticket", "text": "Roche", "status": "open"}
+    ]
+    app.session_state["ask_cache"] = {"q": "a"}
+    app.session_state["insight_serial"] = 3
+    app.session_state["flag_serial"] = 2
+    app.session_state["last_reply"] = {"text": "old"}
+    app.session_state["deck_bytes"] = b"pptx"
+    app.session_state["_scroll_week"] = 4
+    app.session_state["jira_keys"] = dict(keys)
+    app.session_state["jira_plan_keys"] = dict(plan_keys)
+    app.session_state["jira_key_status"] = dict(statuses)
+    app.run()
+    assert not app.exception, app.exception
+    app = _click_key(app, "start-over")
+    assert app.session_state["story_week"] == 1
+    assert app.session_state["done_parts"] == []
+    assert app.session_state["open_items"] == []
+    assert app.session_state["jira_keys"] == keys
+    assert app.session_state["jira_plan_keys"] == plan_keys
+    assert app.session_state["jira_key_status"] == statuses
+
+
+def test_a_plan_move_does_not_announce_a_create_limit():
+    from app.streamlit_app import _notice_from_results
+
+    text, _links = _notice_from_results(
+        [
+            {"ok": True, "action": "transitioned", "to": "Done", "key": "INV-9", "ticket_id": "plan-T1", "url": ""},
+            {"ok": False, "action": "still-open", "key": "INV-8", "scope": "daily", "limit": 150},
+        ],
+        purpose="plan",
+    )
+    assert "create limit" not in text
+    assert text.startswith("1 plan task is Done because the story had already finished it.")
+
+
 def test_a_failed_resolve_is_counted_in_the_notice():
     from app.streamlit_app import _SESSION_CAP, _SESSION_CAP_ONLY, _notice_from_results
 
@@ -855,7 +925,7 @@ def test_a_failed_resolve_is_counted_in_the_notice():
         purpose="resolve",
     )
     assert done_and_failed == (
-        "Closed 1 of your 2 tickets. 0 are still open. INV-1. 1 could not be closed."
+        "Closed 1 of your 2 tickets. 0 are still open. 1 could not be closed."
     )
     done_and_capped, _links = _notice_from_results(
         [
@@ -904,13 +974,13 @@ def test_notice_counts_match_the_keys_and_a_full_day_is_a_plain_sentence():
     one, _links = _notice_from_results(
         [{"ok": True, "action": "transitioned", "to": "Done", "key": "INV-55", "url": "https://example/INV-55"}]
     )
-    assert one.startswith("Closed 1 ticket: INV-55.")
+    assert one.startswith("1 ticket is Done: INV-55.")
     moved, _links = _notice_from_results(
         [{"ok": True, "action": "transitioned", "to": "Done", "key": "INV-9", "url": ""}],
         ["This Jira site has no sprint, so the chart stays on the plan."],
         purpose="plan",
     )
-    assert moved.startswith("Moved 1 ticket to Done: INV-9.")
+    assert moved.startswith("1 plan task is Done because the story had already finished it.")
     assert ". This Jira site has no sprint" in moved
     capped, _links = _notice_from_results(
         [{"ok": False, "action": "rate-limited", "scope": "session-writes", "key": "", "limit": 120}]
@@ -923,7 +993,7 @@ def test_notice_counts_match_the_keys_and_a_full_day_is_a_plain_sentence():
             {"ok": True, "action": "transitioned", "to": "Done", "key": "INV-93", "url": ""},
         ]
     )
-    assert two.startswith("Closed 2 tickets: INV-92 INV-93")
+    assert two.startswith("2 tickets are Done: INV-92 INV-93")
 
 
 def test_a_full_sandbox_does_not_show_send_progress(monkeypatch):

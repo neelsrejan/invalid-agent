@@ -614,7 +614,7 @@ def _render_ticket(ticket_id: str, rows: list[tuple[Path, dict, str]]) -> None:
     _show_ticket_banner(ticket_id)
     _jira_ticket_button(item)
     st.markdown(f"**Title.** {item.get('title') or ''}")
-    st.markdown(f"**Status.** {item.get('status') or 'Open'}")
+    st.markdown(f"**Status.** {_status_word(str(item.get('status') or 'To Do'))}")
     st.markdown(f"**Opened.** Week {int(item.get('week') or 0)}")
     evidence = str(item.get("evidence") or "").strip()
     if evidence:
@@ -734,14 +734,15 @@ class _JiraPace:
         self.line = st.empty()
 
     def tick(self, index: int = 0, total: int = 0) -> None:
-        self.done += 1
-        remaining = max(int(total) - int(index), 0) if index and total else 0
-        self.total = max(self.total, self.done + remaining)
+        del index, total
+        if self.done < self.total:
+            self.done += 1
         self.box.update(label=self.action)
         self.line.markdown(f"{self.action} {self.done} of {self.total}.")
 
     def close(self, summary: str = "") -> None:
-        self.line.empty()
+        self.done = self.total
+        self.line.markdown(f"{self.action} {self.done} of {self.total}.")
         self.box.update(label=summary or self.action, state="complete")
 
     def fail(self) -> None:
@@ -796,7 +797,7 @@ def _take_key(bucket: list[tuple[str, str]], key: str, url: str) -> None:
 
 _SESSION_CAP = (
     "Nothing else was sent. This practice session has reached its Jira updates, "
-    "and anything not named above stays in the app."
+    "and the open tickets stay in the app."
 )
 _SESSION_CAP_ONLY = (
     "Nothing was sent to Jira. This practice session has reached its Jira updates, "
@@ -833,10 +834,6 @@ def _notice_from_results(
                 calm = JIRA_PAUSED
             elif scope == "session-writes":
                 calm = _SESSION_CAP
-            elif scope == "daily":
-                calm = f"Jira daily create limit is {limit or 150}. No further issues were filed."
-            elif scope == "session":
-                calm = f"Jira create limit for this session is {limit or 25}. No further issues were filed."
             continue
         if action == "rate-limited":
             failed += 1
@@ -850,7 +847,7 @@ def _notice_from_results(
                 calm = _SESSION_CAP
             elif scope == "daily":
                 calm = f"Jira daily create limit is {limit or 150}. No further issues were filed."
-            else:
+            elif scope == "session":
                 calm = f"Jira create limit for this session is {limit or 25}. No further issues were filed."
             continue
         if not result.get("ok") or not key:
@@ -874,18 +871,15 @@ def _notice_from_results(
         done_n = len(closed)
         yours = done_n + still + failed_named
         if yours == 0:
-            if calm:
+            if calm and not _is_create_cap(calm):
                 return (_SESSION_CAP_ONLY if calm == _SESSION_CAP else calm), closed
             return "Jira was not updated. The ticket stays in the app.", closed
         noun = "ticket" if yours == 1 else "tickets"
         open_word = "is" if still == 1 else "are"
-        names = " ".join(key for key, _url in closed)
         summary = f"Closed {done_n} of your {yours} {noun}. {still} {open_word} still open."
-        if names:
-            summary = f"{summary} {names}."
         if failed and not calm:
             summary = f"{summary} {failed} could not be closed."
-        if calm:
+        if calm and not _is_create_cap(calm):
             summary = f"{summary} {calm}"
         if extras:
             extra = " ".join(item for item in extras if item)
@@ -897,13 +891,19 @@ def _notice_from_results(
         names = " ".join(key for key, _url in closed)
         noun = "ticket" if len(closed) == 1 else "tickets"
         if purpose == "plan":
-            parts.append(f"Moved {len(closed)} {noun} to Done: {names}.")
+            verb = "is" if len(closed) == 1 else "are"
+            pronoun = "it" if len(closed) == 1 else "them"
+            task_noun = "plan task" if len(closed) == 1 else "plan tasks"
+            parts.append(
+                f"{len(closed)} {task_noun} {verb} Done because the story had already finished {pronoun}. "
+                "Complaint tickets stay open until Resolve."
+            )
         else:
-            parts.append(f"Closed {len(closed)} {noun}: {names}.")
+            verb = "is" if len(closed) == 1 else "are"
+            parts.append(f"{len(closed)} {noun} {verb} Done: {names}.")
     rest = []
     if created:
-        names = " ".join(key for key, _url in created)
-        rest.append(f"Created {len(created)}: {names}")
+        rest.append(f"Created {len(created)}")
     if updated:
         rest.append(f"Updated {len(updated)}")
     if already:
@@ -930,6 +930,49 @@ def _notice_from_results(
     return summary, links
 
 
+def _session_created_keys() -> list[str]:
+    """Keys this session actually created, in the same order as the activity log."""
+    seen: list[str] = []
+    for row in st.session_state.get("jira_activity") or []:
+        if str(row.get("action") or "") not in {"created", "filed"}:
+            continue
+        key = str(row.get("key") or "")
+        if key and key not in seen:
+            seen.append(key)
+    return seen
+
+
+def _resolve_against_session(summary: str, links: list[tuple[str, str]]) -> str:
+    """Count every ticket this session created, not only the ones this click moved."""
+    created = _session_created_keys()
+    if not created:
+        return summary
+    known = dict(st.session_state.get("jira_key_status") or {})
+    closed_now = {key for key, _url in links}
+    done = [key for key in created if known.get(key) == "Done" or key in closed_now]
+    yours = len(created)
+    done_n = len(done)
+    still = yours - done_n
+    noun = "ticket" if yours == 1 else "tickets"
+    open_word = "is" if still == 1 else "are"
+    text = f"Closed {done_n} of your {yours} {noun}. {still} {open_word} still open."
+    failed = re.search(r"\d+ could not be closed\.", summary)
+    if failed:
+        text = f"{text} {failed.group(0)}"
+    if summary == _SESSION_CAP_ONLY or summary.startswith("Jira was not updated"):
+        text = f"{text} {summary}"
+    else:
+        if _SESSION_CAP in summary:
+            text = f"{text} {_SESSION_CAP}"
+        if JIRA_PAUSED in summary:
+            text = f"{text} {JIRA_PAUSED}"
+    return text
+
+
+def _is_create_cap(calm: str) -> bool:
+    return calm.startswith("Jira daily create limit") or calm.startswith("Jira create limit for this session")
+
+
 def _finish_jira(
     results: list[dict],
     source: str,
@@ -938,6 +981,11 @@ def _finish_jira(
     ticket_id: str = "",
 ) -> None:
     summary, links = _notice_from_results(results, extras, purpose=source)
+    if source == "resolve":
+        for key, _url in links:
+            known = st.session_state.setdefault("jira_key_status", {})
+            known[key] = "Done"
+        summary = _resolve_against_session(summary, links)
     if ticket_id:
         _remember_ticket_notice(ticket_id, summary, links)
         return
@@ -1003,6 +1051,29 @@ def _mark_carried_done(results: list[dict]) -> None:
             item["status"] = "done"
 
 
+def _refresh_carried_statuses(board) -> None:
+    """Read Jira status for tickets still shown from earlier weeks."""
+    saved = dict(st.session_state.get("jira_keys") or {})
+    seen: set[str] = set()
+    for item in st.session_state.open_items:
+        if str(item.get("status") or "").casefold() == "done":
+            continue
+        if item.get("kind") not in {"ticket", "flag"}:
+            continue
+        key = str(saved.get(_jira_cache_id(str(item.get("id") or ""))) or "")
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        read = board.issue_status(key)
+        name = _status_word(str(read.get("status") or ""))
+        if not read.get("ok") or not name:
+            continue
+        known = st.session_state.setdefault("jira_key_status", {})
+        known[key] = name
+        if name == "Done":
+            item["status"] = "done"
+
+
 def _show_jira_banner(source: str) -> None:
     if st.session_state.get("_jira_banner_shown"):
         return
@@ -1026,10 +1097,8 @@ def _show_jira_banner(source: str) -> None:
     if not links:
         return
     lines = [f"[{key}]({url})" if url else str(key) for key, url in links]
-    if len(lines) > 5:
-        with st.expander(f"{len(lines)} Jira keys"):
-            st.markdown(", ".join(lines))
-    else:
+    label = {"resolve": "Tickets closed", "plan": "Plan tasks"}.get(source, "Tickets in Jira")
+    with st.expander(label):
         st.markdown(", ".join(lines))
 
 
@@ -1244,7 +1313,12 @@ def _sync_drafts(view: dict) -> None:
         _remember_notice(JIRA_PAUSED, "drafts", [])
         return
     companies = _company_items(view)
-    pace = _JiraPace(len(companies) or 1, "Syncing drafts to Jira...")
+    causes = _cause_items(view)
+    steps = 0
+    for item in companies:
+        steps += 2
+        steps += 2 * sum(1 for cause in causes if str(cause.get("company") or "") == str(item.get("company") or ""))
+    pace = _JiraPace(steps or 1, "Syncing drafts to Jira...")
     try:
         _sync_drafts_body(board, view, pace)
         pace.close(str(st.session_state.get("jira_notice") or ""))
@@ -1295,6 +1369,7 @@ def _sync_drafts_body(board, view: dict, pace: _JiraPace | None = None) -> None:
             if pace:
                 pace.tick()
     _save_writes(board)
+    _refresh_carried_statuses(board)
     _finish_jira(results, "drafts")
 
 
@@ -1310,7 +1385,7 @@ def _sync_findings(view: dict) -> None:
         _remember_notice(JIRA_PAUSED, "findings", [])
         return
     items = _cause_items(view)
-    pace = _JiraPace(len(items) or 1, "Syncing findings to Jira...")
+    pace = _JiraPace((len(items) * 2) or 1, "Syncing findings to Jira...")
     try:
         _sync_findings_body(board, view, pace)
         pace.close(str(st.session_state.get("jira_notice") or ""))
@@ -1351,6 +1426,7 @@ def _sync_findings_body(board, view: dict, pace: _JiraPace | None = None) -> Non
         if pace:
             pace.tick()
     _save_writes(board)
+    _refresh_carried_statuses(board)
     _finish_jira(results, "findings")
 
 
@@ -1363,7 +1439,30 @@ def _sync_resolution(view: dict) -> None:
         _remember_notice("Jira isn't configured. These tickets stay in the app.", "resolve")
         return
     targets = _company_items(view) + _cause_items(view)
-    pace = None if _sandbox_paused() else _JiraPace(len(targets) or 1, "Resolving in Jira...")
+    plan_tasks = 0
+    scenario = _scenario_for_session()
+    if scenario:
+        with checkout(_SRC):
+            from invalid_agent.nodes.planner import build_plan
+
+        plan_tasks = len(
+            build_plan(
+                scenario,
+                {
+                    "cause": str(view.get("cause") or "no_single_cause"),
+                    "level": str(view.get("level") or ""),
+                },
+                int(view.get("story_week") or st.session_state.get("story_week") or 4),
+            )["tasks"]
+        )
+    created_keys = {
+        str(key)
+        for key in list((st.session_state.get("jira_keys") or {}).values())
+        + list((st.session_state.get("jira_plan_keys") or {}).values())
+        if key
+    }
+    resolve_steps = (2 * len(targets)) + plan_tasks + plan_tasks + 1 + len(created_keys)
+    pace = None if _sandbox_paused() else _JiraPace(resolve_steps or 1, "Resolving in Jira...")
     try:
         _sync_resolution_body(board, view, pace)
         if pace:
@@ -1508,6 +1607,7 @@ def _sync_resolution_body(board, view: dict, pace: _JiraPace | None = None) -> N
     st.session_state.jira_still_open = still_open
     _save_writes(board)
     _mark_carried_done(results)
+    _refresh_carried_statuses(board)
     _finish_jira(results, "resolve")
 
 
@@ -1571,10 +1671,12 @@ def _render_jira_activity() -> None:
             int(st.session_state.get("story_week") or 0),
         )
         if shown:
-            st.caption("T1 means task 1, and the same pattern covers the other tasks.")
             st.caption(
                 "Ticket status from Jira. "
-                + ", ".join(f"{task_id} (task {task_id[1:]}) is {_status_word(name)}" for task_id, name in shown.items())
+                + ", ".join(
+                    f"Task {task_id[1:] if task_id.startswith('T') and task_id[1:].isdigit() else task_id} is {_status_word(name)}"
+                    for task_id, name in shown.items()
+                )
             )
     if st.session_state.get("jira_plan_keys") and st.button(
         "Refresh from Jira",
@@ -1582,10 +1684,20 @@ def _render_jira_activity() -> None:
         disabled=bool(st.session_state.get("jira_busy")),
     ):
         _refresh_plan_status(force=True)
+        shown = dict(st.session_state.get("jira_plan_status") or {})
+        if shown:
+            st.session_state.jira_refresh_note = "Statuses updated. " + ", ".join(
+                f"Task {task_id[1:] if str(task_id).startswith('T') and str(task_id)[1:].isdigit() else task_id} is {_status_word(name)}"
+                for task_id, name in shown.items()
+            )
+        else:
+            st.session_state.jira_refresh_note = "Jira did not return a status for these tasks."
         st.rerun()
+    if st.session_state.get("jira_refresh_note"):
+        st.caption(str(st.session_state.get("jira_refresh_note") or ""))
     rows = list(st.session_state.get("jira_activity") or [])
     if rows and not st.session_state.get("finished"):
-        filed = sum(1 for row in rows if str(row.get("action") or "") in {"created", "filed"})
+        filed = len(_session_created_keys())
         st.markdown(f"**Jira activity.** This session sent {len(rows)} updates. {filed} were new tickets.")
         with st.expander("Technical log"):
             for row in rows:
@@ -1641,7 +1753,7 @@ def _render_carried(week: int) -> None:
     ]
     if not carried and not still:
         return
-    st.subheader("Still open from earlier weeks")
+    st.subheader("Still to do from earlier weeks")
     for item in carried:
         st.markdown(_say(_item_line(item)))
     for key in still:
@@ -1674,7 +1786,7 @@ def _render_talk(view: dict, beat_id: str, week: int, rules_only: bool) -> None:
     if submitted:
         _apply_talk(str(message or ""), view, beat_id, week, rules_only)
         st.rerun()
-    prompts = example_prompts(view, beat_id if beat_id != "done" else "wrap")
+    prompts = example_prompts(view, beat_id)
     st.caption("Or try one of these.")
     for index, prompt in enumerate(prompts):
         if st.button(prompt, key=f"ex-{beat_id}-{index}"):
@@ -1691,7 +1803,7 @@ def _offer_deck(view: dict, scenario: dict) -> None:
     if int(view["story_week"]) < 4:
         return
     st.caption("The slide deck uses the same numbers as this wrap-up.")
-    if st.button("Prepare the slide file", key="prepare-deck"):
+    if st.button("Prepare the slides", key="prepare-deck"):
         payload = _deck_bytes(view, scenario)
         st.session_state.deck_bytes = payload
         st.session_state.deck_error = payload is None
@@ -1701,7 +1813,7 @@ def _offer_deck(view: dict, scenario: dict) -> None:
     payload = st.session_state.get("deck_bytes")
     if payload:
         st.download_button(
-            "Download the slide deck",
+            "Download the slides",
             data=payload,
             file_name="exec_deck.pptx",
             mime="application/vnd.openxmlformats-officedocument.presentationml.presentation",
@@ -1840,7 +1952,6 @@ def _render_closeout_charts(view: dict, scenario: dict, week: int) -> None:
             burndown_from_statuses,
             burndown_png,
             burndown_rows,
-            burndown_title,
             overlay_jira,
         )
         from invalid_agent.artifacts.gantt import gantt_figure
@@ -1869,9 +1980,10 @@ def _render_closeout_charts(view: dict, scenario: dict, week: int) -> None:
     )
     st.caption(
         f"The longest chain is {chain}. A task is on it when it has no spare days. "
-        "Owners by week sit next to those bars. R does the task. A is accountable. C was asked. I is told."
+        "Owners by week sit next to those bars. "
+        "Responsible does the task. Accountable owns the result. Consulted was asked. Informed is told."
     )
-    st.markdown(swimlane_markdown(plan, story_week))
+    st.markdown(swimlane_markdown(plan, story_week, full_names=True))
     st.markdown('<div id="closeout-downloads"></div>', unsafe_allow_html=True)
     for label, filename, mime, payload in downloads(plan, risks, story_week, history):
         st.download_button(
@@ -1885,20 +1997,32 @@ def _render_closeout_charts(view: dict, scenario: dict, week: int) -> None:
     statuses = dict(st.session_state.get("jira_plan_status") or {})
     rows = overlay_jira(rows, burndown_from_statuses(plan, statuses, story_week))
     finished = int(rows[-1]["completed_points"]) if rows else 0
-    st.caption(
-        f"{finished} points were finished this week. "
-        "The scope line is every task on the plan. The ideal line falls to zero. "
-        f"The source is {burndown_title(rows)}."
-    )
+    open_tasks = [
+        f"Task {task_id[1:]}" if str(task_id).startswith("T") and str(task_id)[1:].isdigit() else str(task_id)
+        for task_id, name in statuses.items()
+        if _status_word(str(name)) != "Done"
+    ]
+    if statuses and open_tasks:
+        chart_line = (
+            f"{finished} points on the plan are Done. Still to do: {', '.join(open_tasks)}. "
+            "Tickets from earlier weeks are a separate list."
+        )
+    elif statuses:
+        chart_line = f"{finished} points on the plan are Done. Every synced plan task is Done."
+    else:
+        chart_line = (
+            f"{finished} points are Done on the plan. This chart has not been read back from Jira yet."
+        )
+    st.caption(chart_line + " The scope line is every task on the plan. The ideal line falls to zero.")
     st.download_button(
-        "Download the burndown",
+        "Download the progress chart",
         data=burndown_csv(rows),
         file_name="burndown.csv",
         mime="text/csv",
         key=_widget_key(week, "closeout", "burndown-csv"),
     )
     st.download_button(
-        "Download the burndown chart",
+        "Download the progress chart image",
         data=burndown_png(rows),
         file_name="burndown.png",
         mime="image/png",
@@ -1909,7 +2033,7 @@ def _render_closeout_charts(view: dict, scenario: dict, week: int) -> None:
 def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
     with checkout(_SRC):
         from invalid_agent.ui.audit import closeout_card, hints_for
-        from invalid_agent.ui.plain import code_note
+        from invalid_agent.ui.plain import code_phrase
     facts = view.get("explore") or {}
     for line in hints_for(step_id):
         st.markdown(_say(line))
@@ -1974,7 +2098,11 @@ def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
         for bundle in facts.get("cause_sets") or []:
             st.markdown(_say(f"**{bundle['name']}**"))
             chart_rows = [
-                {**row, "cumulative_share": row.get("cumulative") or 0}
+                {
+                    **row,
+                    "code": code_phrase(str(row.get("code") or "")),
+                    "cumulative_share": row.get("cumulative") or 0,
+                }
                 for row in bundle.get("pareto") or []
             ]
             if chart_rows:
@@ -1983,16 +2111,21 @@ def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
                     use_container_width=True,
                     key=_widget_key(week, step_id, "pareto", bundle.get("name")),
                 )
-                key = pareto_key(chart_rows)
+                key = pareto_key(
+                    [
+                        {**row, "cumulative_share": row.get("cumulative") or 0}
+                        for row in bundle.get("pareto") or []
+                    ]
+                )
                 if key:
                     st.markdown(key)
             tied = bundle.get("tied") or []
             if tied:
                 note = f"tied at {int(bundle.get('tie_count') or 0)}"
-                causes = " or ".join(code_note(str(code), note) for code in tied)
+                causes = " or ".join(f"{code_phrase(str(code))} ({note})" for code in tied)
             else:
                 causes = ", ".join(
-                    code_note(str(cause["code"]), str(int(cause["count"]))) for cause in bundle["causes"]
+                    f"{code_phrase(str(cause['code']))} ({int(cause['count'])})" for cause in bundle["causes"]
                 )
             st.markdown(
                 _say(
@@ -2007,7 +2140,7 @@ def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
                 if code and code not in codes:
                     codes.append(code)
         if codes:
-            st.caption(_say("Cause codes on this chart: " + ", ".join(codes) + "."))
+            st.caption(_say("Problem types on this chart: " + ", ".join(code_phrase(code) for code in codes) + "."))
         requests = list(facts.get("requests") or [])
         if requests:
             _ensure_tickets(_complaint_ticket_rows(view))
@@ -2019,7 +2152,6 @@ def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
             for request in requests:
                 item = _find_ticket(1, str(request.get("company") or ""))
                 if item:
-                    st.markdown(f"**{item.get('text') or ''}**")
                     _show_ticket_link(item, key=f"ticket-draft-{item['id']}")
                 else:
                     st.markdown(f"**{request.get('summary') or ''}**")
@@ -2148,9 +2280,14 @@ def _scroll_to_week(week: int) -> None:
 
 
 def _status_word(name: str) -> str:
-    """One status name. Jira's Backlog is the plan's To Do."""
-    if str(name or "").casefold() == "backlog":
+    """One status name: To Do, In Progress, or Done."""
+    folded = str(name or "").casefold()
+    if folded in {"backlog", "open", "to do", "todo"}:
         return "To Do"
+    if folded in {"closed", "done"}:
+        return "Done"
+    if folded in {"in progress", "in-progress"}:
+        return "In Progress"
     return str(name or "")
 
 
@@ -2252,6 +2389,7 @@ def _sync_plan(view: dict, scenario: dict, week: int) -> None:
         extras.append("This Jira site has no sprint. The chart uses the statuses from this sync.")
     elif sprint.get("supported") is True:
         st.session_state.jira_sprint_name = str(sprint.get("sprint_name") or "")
+    _refresh_carried_statuses(board)
     _finish_jira(results, "plan", extras)
     pace.close(str(st.session_state.get("jira_notice") or ""))
 
@@ -2373,6 +2511,26 @@ def _render_guided(rows: list[tuple[Path, dict, str]], rules_only: bool) -> None
             f"{outlook} Next, a person takes that recommendation to the lab. This page does not send it."
         )
         _render_talk(view, "done", week, rules_only)
+        if st.button("Start over", key="start-over"):
+            st.session_state.story_week = 1
+            st.session_state.unlocked_week = 1
+            st.session_state.beat = 0
+            st.session_state.finished = False
+            st.session_state.done_parts = []
+            st.session_state.open_items = []
+            st.session_state.ask_cache = {}
+            st.session_state.insight_serial = 0
+            st.session_state.flag_serial = 0
+            st.session_state.last_reply = None
+            st.session_state.stratum_for_week = None
+            st.session_state.deck_bytes = None
+            st.session_state.deck_error = False
+            st.session_state._scroll_week = None
+            _clear_jira_notice()
+            st.rerun()
+        site = str(load_settings().jira_base_url or "").strip()
+        if site:
+            st.link_button("Open the Jira board", site)
         _nav(week, beat, True, view)
         return
 

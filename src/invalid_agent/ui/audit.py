@@ -38,6 +38,8 @@ def short_name(raw: str) -> str:
     text = unicodedata.normalize("NFKD", str(raw or ""))
     text = "".join(char for char in text if not unicodedata.combining(char))
     text = text.upper()
+    text = re.sub(r"[^A-Z0-9 ]", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
     # "BIOM RIEUX" is bioMerieux after a space was substituted for e-acute.
     text = text.replace("BIOM RIEUX", "BIOMERIEUX")
     for needle, label in _SHORT:
