@@ -856,6 +856,50 @@ def test_resolve_counts_every_ticket_this_session_created():
     assert text == "Closed 9 of your 18 tickets. 9 are still open."
 
 
+def test_a_capped_resolve_keeps_the_reason_in_the_notice():
+    import streamlit as st
+
+    from app.streamlit_app import _SESSION_CAP_ONLY, _resolve_against_session
+
+    st.session_state.jira_activity = [{"key": f"INV-{number}", "action": "created"} for number in range(150, 168)]
+    st.session_state.jira_key_status = {f"INV-{number}": "Done" for number in range(150, 159)}
+    text = _resolve_against_session(_SESSION_CAP_ONLY, [])
+    assert "Nothing was sent to Jira" in text
+    assert "Closed 9 of your 18 tickets" in text
+
+
+def test_start_over_returns_to_week_one_and_keeps_jira_keys(monkeypatch):
+    _scenario, _frame, app = _boot(monkeypatch)
+    keys = {"case:W1-roche": "INV-9"}
+    plan_keys = {"T1": "INV-10"}
+    statuses = {"INV-9": "Done"}
+    app.session_state["unlocked_week"] = 4
+    app.session_state["story_week"] = 4
+    app.session_state["finished"] = True
+    app.session_state["done_parts"] = ["1:eda", "4:closeout"]
+    app.session_state["open_items"] = [
+        {"id": "W1-roche", "week": 1, "kind": "ticket", "text": "Roche", "status": "open"}
+    ]
+    app.session_state["ask_cache"] = {"q": "a"}
+    app.session_state["insight_serial"] = 3
+    app.session_state["flag_serial"] = 2
+    app.session_state["last_reply"] = {"text": "old"}
+    app.session_state["deck_bytes"] = b"pptx"
+    app.session_state["_scroll_week"] = 4
+    app.session_state["jira_keys"] = dict(keys)
+    app.session_state["jira_plan_keys"] = dict(plan_keys)
+    app.session_state["jira_key_status"] = dict(statuses)
+    app.run()
+    assert not app.exception, app.exception
+    app = _click_key(app, "start-over")
+    assert app.session_state["story_week"] == 1
+    assert app.session_state["done_parts"] == []
+    assert app.session_state["open_items"] == []
+    assert app.session_state["jira_keys"] == keys
+    assert app.session_state["jira_plan_keys"] == plan_keys
+    assert app.session_state["jira_key_status"] == statuses
+
+
 def test_a_plan_move_does_not_announce_a_create_limit():
     from app.streamlit_app import _notice_from_results
 

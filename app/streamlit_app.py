@@ -741,7 +741,8 @@ class _JiraPace:
         self.line.markdown(f"{self.action} {self.done} of {self.total}.")
 
     def close(self, summary: str = "") -> None:
-        self.line.empty()
+        self.done = self.total
+        self.line.markdown(f"{self.action} {self.done} of {self.total}.")
         self.box.update(label=summary or self.action, state="complete")
 
     def fail(self) -> None:
@@ -796,7 +797,7 @@ def _take_key(bucket: list[tuple[str, str]], key: str, url: str) -> None:
 
 _SESSION_CAP = (
     "Nothing else was sent. This practice session has reached its Jira updates, "
-    "and anything not named above stays in the app."
+    "and the open tickets stay in the app."
 )
 _SESSION_CAP_ONLY = (
     "Nothing was sent to Jira. This practice session has reached its Jira updates, "
@@ -819,7 +820,6 @@ def _notice_from_results(
     failed_named = 0
     still = 0
     calm = ""
-    create_blocked = False
     for result in results:
         if result.get("supported") is False or (result.get("supported") is True and not result.get("key")):
             continue
@@ -847,10 +847,8 @@ def _notice_from_results(
                 calm = _SESSION_CAP
             elif scope == "daily":
                 calm = f"Jira daily create limit is {limit or 150}. No further issues were filed."
-                create_blocked = True
             elif scope == "session":
                 calm = f"Jira create limit for this session is {limit or 25}. No further issues were filed."
-                create_blocked = True
             continue
         if not result.get("ok") or not key:
             if not result.get("ok"):
@@ -869,17 +867,11 @@ def _notice_from_results(
             _take_key(already, key, url)
         else:
             _take_key(updated, key, url)
-    if calm and not create_blocked and (
-        calm.startswith("Jira daily create limit") or calm.startswith("Jira create limit for this session")
-    ):
-        calm = ""
     if purpose == "resolve":
         done_n = len(closed)
         yours = done_n + still + failed_named
         if yours == 0:
-            if calm and not (
-                calm.startswith("Jira daily create limit") or calm.startswith("Jira create limit for this session")
-            ):
+            if calm and not _is_create_cap(calm):
                 return (_SESSION_CAP_ONLY if calm == _SESSION_CAP else calm), closed
             return "Jira was not updated. The ticket stays in the app.", closed
         noun = "ticket" if yours == 1 else "tickets"
@@ -887,9 +879,7 @@ def _notice_from_results(
         summary = f"Closed {done_n} of your {yours} {noun}. {still} {open_word} still open."
         if failed and not calm:
             summary = f"{summary} {failed} could not be closed."
-        if calm and not (
-            calm.startswith("Jira daily create limit") or calm.startswith("Jira create limit for this session")
-        ):
+        if calm and not _is_create_cap(calm):
             summary = f"{summary} {calm}"
         if extras:
             extra = " ".join(item for item in extras if item)
@@ -969,11 +959,18 @@ def _resolve_against_session(summary: str, links: list[tuple[str, str]]) -> str:
     failed = re.search(r"\d+ could not be closed\.", summary)
     if failed:
         text = f"{text} {failed.group(0)}"
-    if _SESSION_CAP in summary:
-        text = f"{text} {_SESSION_CAP}"
-    if JIRA_PAUSED in summary:
-        text = f"{text} {JIRA_PAUSED}"
+    if summary == _SESSION_CAP_ONLY or summary.startswith("Jira was not updated"):
+        text = f"{text} {summary}"
+    else:
+        if _SESSION_CAP in summary:
+            text = f"{text} {_SESSION_CAP}"
+        if JIRA_PAUSED in summary:
+            text = f"{text} {JIRA_PAUSED}"
     return text
+
+
+def _is_create_cap(calm: str) -> bool:
+    return calm.startswith("Jira daily create limit") or calm.startswith("Jira create limit for this session")
 
 
 def _finish_jira(
@@ -1100,7 +1097,8 @@ def _show_jira_banner(source: str) -> None:
     if not links:
         return
     lines = [f"[{key}]({url})" if url else str(key) for key, url in links]
-    with st.expander("Tickets created"):
+    label = {"resolve": "Tickets closed", "plan": "Plan tasks"}.get(source, "Tickets in Jira")
+    with st.expander(label):
         st.markdown(", ".join(lines))
 
 
@@ -1985,13 +1983,7 @@ def _render_closeout_charts(view: dict, scenario: dict, week: int) -> None:
         "Owners by week sit next to those bars. "
         "Responsible does the task. Accountable owns the result. Consulted was asked. Informed is told."
     )
-    lane = swimlane_markdown(plan, story_week)
-    for short, full in (("R", "Responsible"), ("A", "Accountable"), ("C", "Consulted"), ("I", "Informed")):
-        lane = lane.replace(f"| {short} |", f"| {full} |")
-        lane = lane.replace(f"| {short}/", f"| {full}/")
-        lane = lane.replace(f"/{short} |", f"/{full} |")
-        lane = lane.replace(f"/{short}/", f"/{full}/")
-    st.markdown(lane)
+    st.markdown(swimlane_markdown(plan, story_week, full_names=True))
     st.markdown('<div id="closeout-downloads"></div>', unsafe_allow_html=True)
     for label, filename, mime, payload in downloads(plan, risks, story_week, history):
         st.download_button(
@@ -2524,7 +2516,16 @@ def _render_guided(rows: list[tuple[Path, dict, str]], rules_only: bool) -> None
             st.session_state.unlocked_week = 1
             st.session_state.beat = 0
             st.session_state.finished = False
-            st.session_state.last_reply = {}
+            st.session_state.done_parts = []
+            st.session_state.open_items = []
+            st.session_state.ask_cache = {}
+            st.session_state.insight_serial = 0
+            st.session_state.flag_serial = 0
+            st.session_state.last_reply = None
+            st.session_state.stratum_for_week = None
+            st.session_state.deck_bytes = None
+            st.session_state.deck_error = False
+            st.session_state._scroll_week = None
             _clear_jira_notice()
             st.rerun()
         site = str(load_settings().jira_base_url or "").strip()
