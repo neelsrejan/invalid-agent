@@ -178,8 +178,11 @@ def normalize_manufacturer(name: str) -> str:
     MANUFACTURER_DISPLAY=anonymized replaces them with Manufacturer A, B, C.
     """
     import re
+    import unicodedata
 
-    text = str(name or "").upper()
+    text = unicodedata.normalize("NFKD", str(name or ""))
+    text = "".join(char for char in text if not unicodedata.combining(char))
+    text = text.upper()
     text = re.sub(r"\([^)]*\)", " ", text)
     text = text.replace("&", " AND ")
     text = re.sub(r"[^A-Z0-9 ]", " ", text)

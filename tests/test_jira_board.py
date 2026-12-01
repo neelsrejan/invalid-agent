@@ -109,6 +109,7 @@ class MemorySite:
                     "summary": issue["summary"],
                     "labels": list(issue["labels"]),
                     "status": {"name": issue["status"]},
+                    "issuetype": {"name": issue.get("type") or "Task"},
                     "issuelinks": links,
                 },
             }

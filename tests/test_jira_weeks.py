@@ -283,10 +283,10 @@ def test_four_weeks_finish_the_plan_and_do_not_move_done_backward(monkeypatch):
     assert all(row.get("ok") for row in closed)
     for number in range(1, 11):
         assert site._by_key(keys[f"T{number}"])["status"] == "Done"
-    assert site._by_key(epic)["status"] == "Done"
+    assert site._by_key(epic)["status"] != "Done"
     assert any("final-recommendation" in text for text in site.comments.get(epic, []))
     added = len(site.posts_ending("/transitions")) - before
-    assert added == 2
+    assert added == 1
     again = close_remaining(
         board,
         tasks=list(plan["tasks"]),
@@ -426,7 +426,7 @@ def test_two_visitors_each_finish_their_own_four_week_walk(monkeypatch):
     assert all(row.get("ok") for row in closed_a)
     for number in range(1, 11):
         assert site._by_key(keys_a[f"T{number}"])["status"] == "Done"
-    assert site._by_key(epic_a)["status"] == "Done"
+    assert site._by_key(epic_a)["status"] != "Done"
 
     keys_b, epic_b, _rows = _walk_weeks(second)
     assert epic_b
@@ -447,8 +447,8 @@ def test_two_visitors_each_finish_their_own_four_week_walk(monkeypatch):
     for number in range(1, 11):
         assert site._by_key(keys_b[f"T{number}"])["status"] == "Done"
         assert site._by_key(keys_a[f"T{number}"])["status"] == "Done"
-    assert site._by_key(epic_b)["status"] == "Done"
-    assert site._by_key(epic_a)["status"] == "Done"
+    assert site._by_key(epic_b)["status"] != "Done"
+    assert site._by_key(epic_a)["status"] != "Done"
     assert first.session_writes < SESSION_WRITE_LIMIT
     assert second.session_writes < SESSION_WRITE_LIMIT
     assert "inv-visitor" in site._by_key(epic_a)["labels"]
@@ -559,9 +559,15 @@ def test_plan_sync_labels_the_session_and_resolve_closes_those_issues(monkeypatc
     assert in_progress, "the week-3 plan task should be transitioned before resolve"
     closed = board.close_session_issues()
     closed_keys = {str(row.get("key") or "") for row in closed}
-    for issue in created:
+    tasks = [issue for issue in created if issue.get("type") != "Epic"]
+    epics = [issue for issue in created if issue.get("type") == "Epic"]
+    assert tasks and epics
+    for issue in tasks:
         assert site._by_key(issue["key"])["status"] == "Done"
         assert issue["key"] in closed_keys
+    for issue in epics:
+        assert site._by_key(issue["key"])["status"] != "Done"
+        assert issue["key"] not in closed_keys
 
 
 def test_a_done_transition_retries_after_the_in_progress_hop(monkeypatch):
@@ -641,6 +647,88 @@ def test_resolve_closes_this_sessions_keys_and_leaves_a_foreign_key(monkeypatch)
     assert site._by_key("INV-127")["status"] == "Done"
     assert site._by_key("INV-128")["status"] == "Done"
     assert site._by_key("INV-129")["status"] == "To Do"
+
+
+def test_resolve_does_not_close_an_epic_that_was_only_commented(monkeypatch):
+    """The epic is created with the first ticket and then only commented on."""
+    site = MemorySite()
+    board = _visitor_board(monkeypatch, site, session_id="epic4")
+    filed = board.file_ticket(
+        ticket_id="W1-roche",
+        case_id="openfda_jje",
+        summary="Roche",
+        description="d",
+        creates_used=0,
+    )
+    epic = next(issue for issue in site.issues if issue["type"] == "Epic")
+    task = str(filed["key"])
+    assert epic["key"] != task
+    noted = board.sync_step(
+        ticket_id="plan-week-4",
+        key=epic["key"],
+        step="final-recommendation",
+        body="Recommendation",
+        status="",
+    )
+    assert str(noted.get("action") or "").startswith("commented")
+    closed = board.close_session_issues(also_keys=[task, epic["key"]])
+    closed_keys = {str(row.get("key") or "") for row in closed if row.get("ok")}
+    assert task in closed_keys
+    assert epic["key"] not in closed_keys
+    assert site._by_key(task)["status"] == "Done"
+    assert site._by_key(epic["key"])["status"] != "Done"
+
+
+def test_a_second_plan_sync_does_not_count_tickets_already_done(monkeypatch):
+    from app.streamlit_app import _notice_from_results
+
+    site = MemorySite()
+    board = _visitor_board(monkeypatch, site, session_id="twice")
+    first = build_plan(ROOT, TOP, 1)
+    sync_plan(
+        board,
+        case_id="bad_lot",
+        tasks=list(first["tasks"]),
+        week=1,
+        review="review",
+        retro="retro",
+        creates_used=0,
+    )
+    later = build_plan(ROOT, TOP, 4)
+    notes = week_notes(later, build_risks(TOP, 4), 4)
+    results = sync_plan(
+        board,
+        case_id="bad_lot",
+        tasks=list(later["tasks"]),
+        week=4,
+        review=notes["review"],
+        retro=notes["retro"],
+        creates_used=0,
+    )
+    early = {
+        str(row.get("key") or "")
+        for row in results
+        if str(row.get("ticket_id") or "") in {"plan-T1", "plan-T2", "plan-T3"} and row.get("to") == "Done"
+    }
+    assert early == set()
+    notice, _links = _notice_from_results(results, purpose="plan")
+    t1 = next(issue["key"] for issue in site.issues if str(issue["summary"]).startswith("T1 "))
+    if notice.startswith("Moved"):
+        assert t1 not in notice.split(".", 1)[0]
+
+
+def test_a_skipped_plan_move_keeps_the_previous_status():
+    from app.streamlit_app import _plan_statuses_from_results
+
+    statuses = _plan_statuses_from_results(
+        [
+            {"ok": True, "action": "reused", "ticket_id": "plan-T1", "key": "INV-1"},
+            {"ok": True, "action": "skipped", "ticket_id": "plan-T1", "key": "INV-1"},
+        ],
+        {"T1": "Done"},
+        {"T1": "Done"},
+    )
+    assert statuses["T1"] == "Done"
 
 
 def test_plan_sync_records_to_do_for_tasks_that_were_not_moved(monkeypatch):

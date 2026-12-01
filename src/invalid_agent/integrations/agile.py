@@ -115,9 +115,11 @@ def close_remaining(
     recommendation: str,
     week: int,
 ) -> list[dict[str, Any]]:
-    """Mark every plan task Done, post the recommendation, and close the epic.
+    """Mark every plan task Done and post the recommendation on the epic.
 
-    A ticket already at Done is left there. The rank guard refuses a downward move.
+    The epic itself stays open. It is created beside the first ticket and is
+    not one of the session's tickets. A ticket already at Done is left there.
+    The rank guard refuses a downward move.
     """
     results: list[dict[str, Any]] = []
     for task in tasks:
@@ -134,7 +136,7 @@ def close_remaining(
             key=epic_key,
             step="final-recommendation",
             body=recommendation,
-            status="Done",
+            status="",
         )
         posted["ticket_id"] = f"plan-week-{int(week)}"
         results.append(posted)
