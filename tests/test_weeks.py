@@ -138,7 +138,7 @@ def test_week_four_companies_unlock_and_an_extra_company_stays_locked():
 def test_a_question_does_not_unlock_and_an_invented_number_is_replaced():
     asked = _talk("pareto", "how many complaints are in the dataset", _Recorder(_model("There are 4221 reports.", False)))
     assert asked["confirmed"] is False
-    assert "4221" in asked["text"]
+    assert "4,221" in asked["text"]
     for banned in BANNED:
         assert banned not in asked["text"]
     kept = _talk(
@@ -167,7 +167,7 @@ def test_missing_model_answers_from_python(monkeypatch):
         assert banned not in reply["text"]
     counted = _talk("responses", "how many complaints are in the dataset")
     assert counted["confirmed"] is False
-    assert "4221" in counted["text"]
+    assert "4,221" in counted["text"]
 
 
 @pytest.mark.skipif(not os.environ.get("GROQ_API_KEY"), reason="set GROQ_API_KEY to run the live week 2 check")

@@ -886,6 +886,12 @@ class TicketBoard:
         extra_labels: list[str],
     ) -> dict[str, Any]:
         label = ticket_label(ticket_id, case_id)
+        # The ticket label includes this session, so a prior visitor's issue
+        # with the same task id cannot be reused.
+        if self.visitor:
+            suffix = session_label(self.session_id).removeprefix("inv-session-")
+            if suffix:
+                label = f"{label}-{suffix}"
         clauses = [f"project = {jql_project(self.project)}", f'labels = "{label}"']
         if self.visitor:
             clauses.append(f'labels = "{session_label(self.session_id)}"')
@@ -1016,42 +1022,69 @@ class TicketBoard:
         self,
         *,
         skip_keys: set[str] | None = None,
+        also_keys: list[str] | None = None,
         on_progress: Any | None = None,
     ) -> list[dict[str, Any]]:
         """Move every issue this visitor session created to Done.
 
-        Resolve uses this so a ticket filed earlier in the walk, including one
-        that is not on the company or cause list, is not left open. The search
-        already required the session label. A payload that omits ``labels``
-        still counts. ``skip_keys`` are issues this same resolve already moved.
+        ``also_keys`` are keys this session recorded when it created them.
+        The session-label search is the fallback. A key is closed only after
+        a fresh read shows this session's label. A search row that omits
+        labels is not trusted. A key that is ours and does not reach Done is
+        returned as ``still-open``.
         """
         label = session_label(self.session_id)
         if not self.visitor or not label:
             return []
-        jql = f'project = {jql_project(self.project)} AND labels = "{label}"'
         skip = {str(key) for key in (skip_keys or set()) if key}
         pending: list[str] = []
+        seen: set[str] = set()
+
+        def consider(key: str) -> None:
+            if not key or key in skip or key in seen:
+                return
+            seen.add(key)
+            if not self._visitor_may_write(key):
+                return
+            pending.append(key)
+
+        for key in also_keys or []:
+            consider(str(key))
+        jql = f'project = {jql_project(self.project)} AND labels = "{label}"'
         for issue in self.search(jql):
             key = str(issue.get("key") or "")
             labels = (issue.get("fields") or {}).get("labels")
-            if not key or key in skip:
-                continue
             owned = isinstance(labels, list) and label in [str(item) for item in labels]
-            if isinstance(labels, list) and labels and not owned:
+            if not owned or VISITOR_LABEL not in [str(item) for item in labels or []]:
                 continue
-            # INV-1..39 close only when this session's label is on the issue
-            # (checked above); a payload without labels matched the session JQL.
-            pending.append(key)
+            consider(key)
         results: list[dict[str, Any]] = []
         total = len(pending)
         for index, key in enumerate(pending, start=1):
             if on_progress:
                 on_progress(index, total)
             moved = self.transition(key, "Done")
-            if moved.get("action") in {"already", "skipped"}:
+            action = str(moved.get("action") or "")
+            reached = action in {"already", "transitioned"} or moved.get("to") == "Done" or "moved to Done" in action
+            if action == "already":
                 continue
-            moved.setdefault("url", self.browse(key))
-            results.append(moved)
+            if reached and moved.get("ok"):
+                moved.setdefault("url", self.browse(key))
+                results.append(moved)
+                continue
+            held = {
+                "ok": False,
+                "action": "still-open",
+                "key": key,
+                "creates": 0,
+                "error": moved.get("error") or "open",
+                "url": self.browse(key),
+            }
+            if moved.get("scope"):
+                held["scope"] = moved.get("scope")
+            if moved.get("limit"):
+                held["limit"] = moved.get("limit")
+            results.append(held)
         return results
 
     def _rate_limited(self, limit: int, *, scope: str) -> dict[str, Any]:

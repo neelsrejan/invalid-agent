@@ -21,7 +21,9 @@ RUBRIC = (
     '{"meets_goal": false, "reason": "short", "companies": []}. '
     "companies lists the firms the user treated as over the line. "
     "Do not write YEP, CLOSE, NOT QUITE, GOOD QUESTION, Remember, or Jira. "
-    "Do not praise the user. Do not invent a percent or a count."
+    "Do not praise the user. Do not invent a percent or a count. "
+    "Lead with the computed numbers in one plain sentence. "
+    "Do not say the document fails to state something. Do not repeat a gloss."
 )
 
 
@@ -31,6 +33,16 @@ class Week1Verdict:
     meets_goal: bool
     reason: str
     companies: tuple[str, ...]
+
+
+def _drop_hedges(text: str) -> str:
+    """Drop a sentence that argues from what the document fails to say."""
+    kept = []
+    for sentence in re.split(r"(?<=[.!?])\s+", str(text or "").strip()):
+        if re.search(r"does not explicitly|not explicitly state|the document does not", sentence, re.I):
+            continue
+        kept.append(sentence)
+    return " ".join(kept).strip()
 
 
 def _strip_goal_aside(text: str) -> str:
@@ -66,6 +78,10 @@ def judge_week1(message: str, view: dict[str, Any], client: Any | None) -> Week1
         from invalid_agent.ui.weeks import _small_company_sentence
 
         return Week1Verdict(_small_company_sentence(facts), False, "chip", ())
+    if "which companies are over 1" in cleaned:
+        from invalid_agent.ui.explore import threshold_sentence
+
+        return Week1Verdict(threshold_sentence(facts), False, "chip", ())
     if client is None:
         return _python(message, facts, "no model")
     raw = _complete(client, message, facts)
@@ -85,7 +101,7 @@ def judge_week1(message: str, view: dict[str, Any], client: Any | None) -> Week1
 def compact_table(facts: dict[str, Any]) -> str:
     lines: list[str] = []
     if facts.get("total") is not None:
-        lines.append(f"file reports: {int(facts['total'])}")
+        lines.append(f"complaints: {int(facts['total']):,}")
     if facts.get("invalid_total") is not None:
         lines.append(f"file invalid: {int(facts['invalid_total'])}")
     lines.append("company | invalid | total | rate | note")
@@ -360,7 +376,7 @@ def _guard(
     prose: str,
     payload: dict[str, Any],
 ) -> Week1Verdict:
-    prose = _label_small_companies(_strip_goal_aside(prose), facts)
+    prose = _label_small_companies(_drop_hedges(_strip_goal_aside(prose)), facts)
     meets = _as_bool(payload.get("meets_goal"))
     reason = str(payload.get("reason") or "").strip()
     official = [str(row["name"]) for row in facts.get("companies") or []]

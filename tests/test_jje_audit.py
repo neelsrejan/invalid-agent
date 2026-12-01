@@ -87,7 +87,7 @@ def test_neel_phrases_answer_on_every_week_and_do_not_unlock():
             assert "NOT QUITE" not in reply["text"]
             assert "charts part" not in reply["text"]
         counted = respond(ASKS[0], view, step, ticket_key="Your ticket 1", flag_key="Flag 1")
-        assert "4221" in counted["text"]
+        assert "4,221" in counted["text"]
 
 
 def test_goal_claim_unlocks_and_show_me_logs_the_same_fact():
@@ -232,6 +232,47 @@ def test_week_one_too_few_chip_names_ortho_not_the_flagged_set():
     shown = judge_week1(prompt, view, None)
     assert "Ortho (1/64 = 1.56%)" in shown.text
     assert "Roche" not in shown.text
+
+
+def test_over_one_chip_keeps_small_companies_out_of_the_flagged_line():
+    from invalid_agent.ui.week1 import judge_week1
+
+    view = _view(1)
+
+    class Dump:
+        model = "llama"
+
+        def complete(self, **_kwargs):
+            return (
+                "Ortho, Roche, Abbott Labs, and Siemens are over 1%. "
+                "The document does not explicitly state that the company is safe.\n"
+                '{"meets_goal": false, "reason": "question", "companies": ["Ortho", "Roche"]}'
+            )
+
+    shown = judge_week1("which companies are over 1%", view, Dump())
+    assert shown.text.startswith("Over 1% with enough reports: Roche")
+    assert "too few reports to judge" in shown.text
+    assert "Ortho" in shown.text.split("Too few", 1)[-1]
+    assert "Ortho" not in shown.text.split("Too few", 1)[0]
+    assert "does not explicitly" not in shown.text
+
+
+def test_a_siemens_cause_question_answers_from_the_table():
+    from invalid_agent.ui.weeks import judge_week
+
+    view = _view(2)
+
+    class Dump:
+        model = "llama"
+
+        def complete(self, **_kwargs):
+            raise AssertionError("the table already answers this")
+
+    shown = judge_week("which causes bring Siemens under 1%?", view, Dump(), "pareto")
+    assert shown.meets_goal is False
+    assert shown.text.startswith("Siemens needs ")
+    assert "INV-" in shown.text
+    assert "document" not in shown.text.casefold()
 
 
 def test_week_one_does_not_say_a_later_weeks_finding():
