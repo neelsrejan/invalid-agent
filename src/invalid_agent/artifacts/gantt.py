@@ -35,7 +35,7 @@ def _frame(plan: dict) -> pd.DataFrame:
             name = name.replace("5 Whys", "5 Whys (asking why five times)")
         rows.append(
             {
-                "task": f"{task['id']}  {name}",
+                "task": name,
                 "owner": task["owner"],
                 "start": task["start"],
                 "end": task["end"],

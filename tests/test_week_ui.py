@@ -63,7 +63,7 @@ def test_action_items_follow_the_goal_and_link_to_a_ticket(monkeypatch):
     visible = _visible(app)
     assert "Action Items" in visible
     assert "W1 (Independent review to Roche): Data alert: field validity issue above 1%" in visible
-    assert "Jira isn't configured. These tickets stay in the app." in visible
+    assert "Jira isn't connected in this session. Nothing was sent." in visible
     assert not any(str(button.key or "").startswith("jira-") for button in app.button)
     for name in expected:
         assert name in visible
@@ -130,17 +130,8 @@ def test_action_items_follow_the_goal_and_link_to_a_ticket(monkeypatch):
         assert name in visible
     assert 'target="_self"' not in visible
     assert "?ticket=" not in visible
-    from invalid_agent.artifacts.charts import pareto_key
-
-    for bundle in (view.get("explore") or {}).get("cause_sets") or []:
-        rows = [{**row, "cumulative_share": row.get("cumulative") or 0} for row in bundle.get("pareto") or []]
-        key = pareto_key(rows)
-        assert key
-        assert key in visible
-        for line in key.splitlines():
-            code = line.removeprefix("- ").split(" = ", 1)[0]
-            assert code in visible
-            assert f"{code} = " in visible
+    assert "INV-MECH" not in visible
+    assert "mechanical problem" in visible
 
 
 def test_show_me_creates_the_same_action_items_once(monkeypatch):
@@ -311,7 +302,11 @@ def test_every_case_week_and_step_renders(monkeypatch):
                 assert "T12" not in visible
                 assert "Download the charter" not in visible
             elif week < 4:
-                assert "Hold. Lab tests passed, but complaints in the field did not fall" in visible
+                if case_id == "openfda_jje":
+                    assert "Lab tests passed" not in visible
+                    assert "were over 1% in week 1" in visible
+                else:
+                    assert "Hold. Lab tests passed, but complaints in the field did not fall" in visible
                 assert "T12" not in visible
                 assert "Download the charter" not in visible
             else:
@@ -353,7 +348,7 @@ def test_practice_closeout_draws_the_rate_chart_and_the_plan(monkeypatch):
     assert "what-if on this same file" in visible
     assert "Each bar is one task on the investigation plan" in visible
     assert "not a clinical timeline" in visible
-    assert "The longest chain is T1, T4, T5, T6, T8, T10." in visible
+    assert "The longest chain is step 1, step 4, step 5, step 6, step 8, step 10." in visible
     assert "Owners by week" in visible
     assert "Hold. Lab tests passed, but complaints in the field did not fall" in visible
     assert "Synthetic rates" not in visible
@@ -664,7 +659,7 @@ def test_plan_status_does_not_follow_the_next_case(monkeypatch):
     assert not app.exception, app.exception
     visible = _visible(app)
     assert "AlphaOnly" in visible
-    assert "points on the plan are Done" in visible
+    assert "The plan chart is not the ticket list" in visible
     app.session_state["scenario_id"] = "drift_clear"
     app.run()
     assert not app.exception, app.exception
@@ -758,8 +753,9 @@ def test_week_two_chip_answers_roche_with_mech_and_nor(monkeypatch):
     assert not app.exception, app.exception
     visible = _visible(app)
     assert "doesn't match" not in visible.casefold()
-    assert "INV-MECH" in visible
-    assert "INV-NOR" in visible
+    assert "mechanical problem" in visible
+    assert "no usable result" in visible
+    assert "INV-MECH" not in visible
     assert "INV-USR (no usable result)" not in visible
 
 
@@ -898,6 +894,54 @@ def test_start_over_returns_to_week_one_and_keeps_jira_keys(monkeypatch):
     assert app.session_state["jira_keys"] == keys
     assert app.session_state["jira_plan_keys"] == plan_keys
     assert app.session_state["jira_key_status"] == statuses
+
+
+def test_a_blocked_create_with_no_ticket_does_not_announce_the_cap():
+    from app.streamlit_app import _notice_from_results
+
+    text, links = _notice_from_results(
+        [{"ok": False, "action": "rate-limited", "scope": "daily", "limit": 150, "key": ""}]
+    )
+    assert "create limit" not in text
+    assert "isn't connected" in text
+    assert "Nothing was sent" in text
+    assert links == []
+
+
+def test_a_real_cap_after_a_create_is_still_named():
+    from app.streamlit_app import _notice_from_results
+
+    text, _links = _notice_from_results(
+        [
+            {"ok": True, "action": "created", "key": "INV-1", "url": "https://example/INV-1"},
+            {"ok": False, "action": "rate-limited", "scope": "daily", "limit": 150, "key": ""},
+        ]
+    )
+    assert "Created 1" in text
+    assert "create limit is 150" in text
+
+
+def test_connected_plan_sync_uses_the_plan_tasks_expander(monkeypatch):
+    from test_jira_board import MemorySite
+
+    _fresh_ledger()
+    try:
+        _set_jira(monkeypatch, passcode=None)
+        _patch_jira_transport(monkeypatch, MemorySite())
+        _scenario, _frame, app = _boot(monkeypatch)
+        _set_jira(monkeypatch, passcode=None)
+        app.run()
+        app = _click_key(app, "jira-sync-plan")
+        labels = [str(item.label) for item in app.expander]
+        assert "Plan tasks" in labels
+        assert "Tickets closed" not in labels
+        app.session_state["unlocked_week"] = 2
+        app.session_state["story_week"] = 2
+        app.run()
+        assert "jira-sync-plan" not in _button_keys(app)
+        assert "jira-sync-drafts" in _button_keys(app)
+    finally:
+        _fresh_ledger()
 
 
 def test_a_plan_move_does_not_announce_a_create_limit():
