@@ -7,7 +7,7 @@ import pandas as pd
 from invalid_agent.data.mapping import INVALID_LABELS, primary_invalid_code
 from invalid_agent.data.frame import frame_from_reports
 from invalid_agent.sim.generate import load_scenario
-from invalid_agent.ui.audit import cause_set_for, company_table, flagged_companies
+from invalid_agent.ui.audit import cause_set_for, company_table, flagged_companies, short_name
 from invalid_agent.ui.story import build_week_view
 from invalid_agent.ui.talkback import part_fact, respond
 
@@ -60,6 +60,8 @@ def test_company_table_and_cause_sets_use_the_recomputed_file():
     assert by_name["Beckman"]["over"] is False and by_name["Beckman"]["enough"] is True
     assert by_name["Ortho"]["total"] == 64
     assert by_name["Biomerieux Italia"]["invalid"] == 1
+    assert short_name("bioMérieux Italia") == "Biomerieux Italia"
+    assert short_name("BIOM RIEUX ITALIA") == "Biomerieux Italia"
     assert by_name["Ortho"]["note"] == "too few reports to judge"
     assert by_name["The Binding Site"]["total"] == 3
     assert [row["name"] for row in flagged_companies(table)] == ["Roche", "Abbott Labs", "Siemens"]

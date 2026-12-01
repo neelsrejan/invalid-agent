@@ -145,6 +145,12 @@ _FRAGMENTS: tuple[tuple[str, tuple[str, ...]], ...] = (
 
 def example_prompts(view: dict[str, Any], step_id: str) -> list[str]:
     """Three short prompts. A code-share claim is not offered before the charts part."""
+    if step_id == "done":
+        return [
+            "What should we remember from the four weeks?",
+            "What should a person do next?",
+            "Is the projected invalid share under 1%?",
+        ]
     if step_id in AUDIT_WEEKS:
         from invalid_agent.ui.audit import prompts_for
 
@@ -193,6 +199,21 @@ def example_prompts(view: dict[str, Any], step_id: str) -> list[str]:
     return unique[:3]
 
 
+def _finish_answer(view: dict[str, Any]) -> str:
+    rows = list(((view.get("explore") or {}).get("closeouts")) or [])
+    if rows and all(row.get("under") for row in rows):
+        outlook = "The projected invalid share falls under 1%."
+    elif rows:
+        outlook = "The projected invalid share does not fall under 1% for every company."
+    else:
+        outlook = "The week-4 cards carry the projected share."
+    return (
+        "Week 1 named who is over 1%. Week 2 named the causes. Week 3 checked those causes. "
+        f"Week 4 is the projection. {outlook} "
+        "Next, a person takes that recommendation to the lab. This page does not send it."
+    )
+
+
 def respond(
     message: str,
     view: dict[str, Any],
@@ -204,6 +225,16 @@ def respond(
 ) -> dict[str, Any]:
     raw = str(message or "")
     text = " ".join(raw.split())
+    if step_id == "done":
+        return _pack(
+            kind="question",
+            body=_finish_answer(view),
+            finding="",
+            ticket_key=ticket_key,
+            flag_key=flag_key,
+            user_text=raw.strip(),
+            bare=True,
+        )
     if step_id in AUDIT_WEEKS:
         return _respond_audit(raw, text, view, step_id, tool_client, ticket_key, flag_key)
     if not text:

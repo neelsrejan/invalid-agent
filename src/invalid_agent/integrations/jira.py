@@ -446,6 +446,7 @@ class TicketBoard:
         self._transport = _MeteredTransport(raw, self)
         self._fields: dict[str, str] | None = None
         self._relates: str = ""
+        self._issue_cache: dict[str, dict[str, Any]] = {}
 
     def _write_block(self) -> dict[str, Any] | None:
         if self.owner:
@@ -549,6 +550,8 @@ class TicketBoard:
         status = ""
         if isinstance(current, dict):
             status = str(((current.get("fields") or {}).get("status") or {}).get("name") or "")
+        if status:
+            self._remember_issue(key, status=status)
         have = status.casefold()
         want = status_name.casefold()
         if have in _STATUS_RANK and want in _STATUS_RANK and _STATUS_RANK[have] > _STATUS_RANK[want]:
@@ -579,6 +582,7 @@ class TicketBoard:
             f"/rest/api/3/issue/{key}/transitions",
             {"transition": {"id": chosen}},
         )
+        self._remember_issue(key, status=status_name)
         return {"ok": True, "action": "transitioned", "key": key, "to": status_name}
 
     def link(self, left: str, right: str) -> dict[str, Any]:
@@ -940,7 +944,9 @@ class TicketBoard:
         fields.update(self._epic_link(epic_key))
         created = self.create(fields)
         creates += 1
-        filed = self._ok("created", created.get("key", ""), creates=creates)
+        created_key = str(created.get("key") or "")
+        self._remember_issue(created_key, labels=labels, issue_type="Task", status="To Do")
+        filed = self._ok("created", created_key, creates=creates)
         filed["epic_key"] = epic_key
         return filed
 
@@ -984,18 +990,63 @@ class TicketBoard:
             return f"{key}|{session_label(self.session_id)}"
         return key
 
-    def _issue_labels(self, key: str) -> list[str] | None:
-        """Labels on the issue, or None when the issue cannot be read."""
+    def _remember_issue(
+        self,
+        key: str,
+        *,
+        labels: list[str] | None = None,
+        issue_type: str = "",
+        status: str = "",
+    ) -> None:
+        if not key:
+            return
+        current = dict(self._issue_cache.get(key) or {})
+        if labels is not None:
+            current["labels"] = [str(item) for item in labels]
+        if issue_type:
+            current["type"] = issue_type
+        if status:
+            current["status"] = status
+        self._issue_cache[key] = current
+
+    def _load_issue(self, key: str) -> dict[str, Any] | None:
         if not key:
             return None
+        cached = self._issue_cache.get(key)
+        if cached and "labels" in cached and cached.get("type"):
+            return cached
         try:
-            payload = self._transport.request("GET", f"/rest/api/3/issue/{key}?fields=labels", None)
+            payload = self._transport.request(
+                "GET",
+                f"/rest/api/3/issue/{key}?fields=labels,issuetype,status",
+                None,
+            )
         except Exception:
-            return None
+            return cached
         if not isinstance(payload, dict):
+            return cached
+        fields = payload.get("fields") or {}
+        labels = fields.get("labels") or []
+        issue_type = str((fields.get("issuetype") or {}).get("name") or (cached or {}).get("type") or "")
+        status = str((fields.get("status") or {}).get("name") or (cached or {}).get("status") or "")
+        view = {
+            "labels": [str(item) for item in labels],
+            "type": issue_type,
+            "status": status,
+        }
+        self._issue_cache[key] = view
+        return view
+
+    def _issue_type(self, key: str) -> str:
+        view = self._load_issue(key) or {}
+        return str(view.get("type") or "")
+
+    def _issue_labels(self, key: str) -> list[str] | None:
+        """Labels on the issue, or None when the issue cannot be read."""
+        view = self._load_issue(key)
+        if not view or "labels" not in view:
             return None
-        labels = ((payload.get("fields") or {}).get("labels")) or []
-        return [str(item) for item in labels]
+        return list(view.get("labels") or [])
 
     def _visitor_may_write(self, key: str) -> bool:
         """Visitors may only change issues that carry inv-visitor and their session label."""
@@ -1045,6 +1096,12 @@ class TicketBoard:
                 return
             seen.add(key)
             if not self._visitor_may_write(key):
+                return
+            # The epic is created beside the first ticket and later only
+            # commented on. The session's epic is a container, not a work
+            # ticket, so Resolve leaves it open even though it carries this
+            # session's labels.
+            if self._issue_type(key).casefold() == "epic":
                 return
             pending.append(key)
 
@@ -1150,7 +1207,10 @@ class TicketBoard:
         epic_name = self._field_map().get("Epic Name")
         if epic_name:
             fields[epic_name] = EPIC_SUMMARY
-        return self.create(fields).get("key", "")
+        created = self.create(fields)
+        key = str(created.get("key") or "")
+        self._remember_issue(key, labels=labels, issue_type="Epic", status="To Do")
+        return key
 
     def _epic_link(self, epic_key: str) -> dict[str, Any]:
         if not epic_key:

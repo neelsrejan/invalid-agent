@@ -302,7 +302,10 @@ def test_every_case_week_and_step_renders(monkeypatch):
             visible = _visible(app)
             assert "cannot load" not in visible
             assert f"Week {week} of 4" in visible
-            if week == 1:
+            if week == 1 and case_id == "openfda_jje":
+                assert "are over 1%. That is the week-1 finding, not a clearance to proceed." in visible
+                assert "Proceed. Earlier tasks are done, and no risk is trending up." not in visible
+            elif week == 1:
                 assert "Proceed. Earlier tasks are done, and no risk is trending up." in visible
                 assert "Synthetic rates" not in visible
                 assert "T12" not in visible
@@ -355,9 +358,7 @@ def test_practice_closeout_draws_the_rate_chart_and_the_plan(monkeypatch):
     assert "Hold. Lab tests passed, but complaints in the field did not fall" in visible
     assert "Synthetic rates" not in visible
     assert "SPI " not in visible
-    sources = [item for item in app.expander if item.label == "Mermaid source"]
-    assert sources
-    assert "flowchart TB" in "\n".join(block.value for block in sources[0].code)
+    assert all(item.label != "Mermaid source" for item in app.expander)
     assert "flowchart TB" not in visible
     assert "Download the charter" in visible
     assert "Download the task list" in visible
@@ -606,7 +607,7 @@ def test_a_rerun_does_not_read_jira_status(monkeypatch):
 
     app = _click_key(app, "jira-refresh-status")
     assert len(status_gets()) == 1
-    assert "T1 is To Do" in _visible(app)
+    assert "T1 (task 1) is To Do" in _visible(app)
     app.run()
     assert len(status_gets()) == 1
     app = _click_key(app, "jira-refresh-status")
@@ -713,7 +714,7 @@ def test_sync_plan_banner_names_a_key_and_clears_on_the_next_week(monkeypatch):
         app.run()
         assert not app.exception, app.exception
         assert "NaT" not in _visible(app)
-        assert "Click Show me first" in _visible(app)
+        assert "Press Show me to see this week's finding." in _visible(app)
         app.session_state["jira_busy"] = "plan"
         app.session_state["jira_job"] = ""
         app.run()
@@ -834,11 +835,50 @@ def test_show_me_does_not_file_and_resolve_closes_the_session_issue(monkeypatch)
         assert any(key == "INV-55" for key, _url in links)
         assert "Roche ticket from week 1" not in _visible(app)
         app.session_state["finished"] = True
+        app.session_state["jira_notice"] = ""
         app.run()
         assert "Roche ticket from week 1" not in _visible(app)
-        assert "INV-55" in _success_text(app)
+        assert "INV-55" not in _success_text(app)
+        assert "You finished the four weeks" in _visible(app)
     finally:
         _fresh_ledger()
+
+
+def test_a_failed_resolve_is_counted_in_the_notice():
+    from app.streamlit_app import _SESSION_CAP, _SESSION_CAP_ONLY, _notice_from_results
+
+    done_and_failed, _links = _notice_from_results(
+        [
+            {"ok": True, "action": "transitioned", "to": "Done", "key": "INV-1", "url": ""},
+            {"ok": False, "action": "error", "key": "INV-2", "url": ""},
+        ],
+        purpose="resolve",
+    )
+    assert done_and_failed == (
+        "Closed 1 of your 2 tickets. 0 are still open. INV-1. 1 could not be closed."
+    )
+    done_and_capped, _links = _notice_from_results(
+        [
+            {"ok": True, "action": "transitioned", "to": "Done", "key": "INV-1", "url": ""},
+            {"ok": False, "action": "rate-limited", "scope": "session-writes", "key": "INV-2", "limit": 120},
+        ],
+        purpose="resolve",
+    )
+    assert done_and_capped.startswith("Closed 1 of your 2 tickets.")
+    assert _SESSION_CAP in done_and_capped
+    assert "could not be closed" not in done_and_capped
+    empty, _links = _notice_from_results([], purpose="resolve")
+    assert empty == "Jira was not updated. The ticket stays in the app."
+    keyless, _links = _notice_from_results(
+        [{"ok": False, "action": "rate-limited", "scope": "session-writes", "key": "", "limit": 120}],
+        purpose="resolve",
+    )
+    assert keyless == _SESSION_CAP_ONLY
+    one, _links = _notice_from_results(
+        [{"ok": True, "action": "transitioned", "to": "Done", "key": "INV-9", "url": ""}],
+        purpose="resolve",
+    )
+    assert one.startswith("Closed 1 of your 1 ticket.")
 
 
 def test_notice_counts_match_the_keys_and_a_full_day_is_a_plain_sentence():
