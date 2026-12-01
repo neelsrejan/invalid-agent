@@ -815,7 +815,7 @@ def test_a_capped_resolve_keeps_the_session_cap_on_keys_still_open(monkeypatch):
     board.transition = one_capped
     closed = board.close_session_issues(also_keys=["INV-201", "INV-202"])
     notice, _links = _notice_from_results(closed)
-    assert notice.startswith("Closed 1 ticket: INV-201.")
+    assert notice.startswith("1 ticket is Done: INV-201.")
     assert "1 still open" in notice
     assert "reached its Jira updates" in notice
     held = next(row for row in closed if row["key"] == "INV-202")
@@ -855,7 +855,7 @@ def test_plan_sync_does_not_close_an_open_plan_item(monkeypatch):
         else:
             assert status != "Done"
     notice, _links = _notice_from_results(results, ["This Jira site has no sprint, so the chart stays on the plan."], purpose="plan")
-    assert notice.startswith("Moved ")
+    assert notice.startswith("5 plan tasks are Done because the story had already finished them.")
     assert "Closed " not in notice
     assert ". This Jira site has no sprint" in notice
 

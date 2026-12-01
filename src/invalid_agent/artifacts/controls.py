@@ -585,6 +585,6 @@ def downloads(
         ("Download the task list", "wbs.csv", "text/csv", wbs_csv(plan, sched, week)),
         ("Download the risk log", "raid.md", "text/markdown", raid_markdown(plan, risks, week)),
         ("Download the change log", "change_log.md", "text/markdown", change_log_markdown(history)),
-        ("Download the project file", "plan.xml", "application/xml", mspdi_xml(plan, sched)),
+        ("Download the project plan", "plan.xml", "application/xml", mspdi_xml(plan, sched)),
     ]
     return [(label, name, mime, text.encode("utf-8")) for label, name, mime, text in rows]

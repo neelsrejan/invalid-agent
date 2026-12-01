@@ -183,12 +183,12 @@ def normalize_manufacturer(name: str) -> str:
     text = unicodedata.normalize("NFKD", str(name or ""))
     text = "".join(char for char in text if not unicodedata.combining(char))
     text = text.upper()
-    # "BIOM RIEUX" is bioMerieux after a space was substituted for e-acute.
-    text = text.replace("BIOM RIEUX", "BIOMERIEUX")
     text = re.sub(r"\([^)]*\)", " ", text)
     text = text.replace("&", " AND ")
     text = re.sub(r"[^A-Z0-9 ]", " ", text)
     text = re.sub(r"\s+", " ", text).strip()
+    # "BIOM RIEUX" is bioMerieux after a space was substituted for e-acute.
+    text = text.replace("BIOM RIEUX", "BIOMERIEUX")
     suffixes = (
         " INCORPORATED",
         " CORPORATION",
