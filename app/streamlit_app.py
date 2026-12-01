@@ -736,8 +736,9 @@ def _notice_failed(text: str) -> bool:
     notice = str(text or "")
     return (
         "Nothing was sent" in notice
-        or notice.startswith("Jira isn't")
-        or notice.startswith("Jira was not updated")
+        or "could not be closed" in notice
+        or "Jira isn't" in notice
+        or "Jira was not updated" in notice
         or notice.startswith("Closed 0")
     )
 
@@ -942,21 +943,28 @@ def _notice_from_results(
         done_n = len(closed)
         yours = done_n + still + failed_named
         if yours == 0:
+            links = closed + created + updated + already
+            if not links and _is_create_cap(calm) and not _session_created_keys():
+                return f"{NOTHING_SENT} {calm}", links
+            if not links and calm == _SESSION_CAP:
+                return _SESSION_CAP_ONLY, links
+            if not links and calm:
+                return calm, links
+            if not links:
+                return JIRA_NOT_UPDATED, links
+        else:
+            noun = "ticket" if yours == 1 else "tickets"
+            open_word = "is" if still == 1 else "are"
+            summary = f"Closed {done_n} of your {yours} {noun}. {still} {open_word} still open."
+            if failed and not (calm and not _is_create_cap(calm)):
+                summary = f"{summary} {failed} could not be closed."
             if calm and not _is_create_cap(calm):
-                return (_SESSION_CAP_ONLY if calm == _SESSION_CAP else calm), closed
-            return "Jira was not updated. The ticket stays in the app.", closed
-        noun = "ticket" if yours == 1 else "tickets"
-        open_word = "is" if still == 1 else "are"
-        summary = f"Closed {done_n} of your {yours} {noun}. {still} {open_word} still open."
-        if failed and not (calm and not _is_create_cap(calm)):
-            summary = f"{summary} {failed} could not be closed."
-        if calm and not _is_create_cap(calm):
-            summary = f"{summary} {calm}"
-        if extras:
-            extra = " ".join(item for item in extras if item)
-            if extra:
-                summary = f"{summary} {extra}".strip()
-        return summary, closed
+                summary = f"{summary} {calm}"
+            if extras:
+                extra = " ".join(item for item in extras if item)
+                if extra:
+                    summary = f"{summary} {extra}".strip()
+            return summary, closed
     parts = []
     if closed:
         names = " ".join(key for key, _url in closed)
@@ -1034,6 +1042,11 @@ def _resolve_against_session(summary: str, links: list[tuple[str, str]]) -> str:
     failed = re.search(r"\d+ could not be closed\.", summary)
     if failed:
         text = f"{text} {failed.group(0)}"
+    for marker in ("Jira daily create limit", "Jira create limit for this session"):
+        cap_at = summary.find(marker)
+        if cap_at >= 0:
+            text = f"{text} {summary[cap_at:]}"
+            break
     if summary == _SESSION_CAP_ONLY or summary.startswith("Jira was not updated") or summary == JIRA_OFF:
         text = f"{text} {summary}"
     else:
@@ -1057,10 +1070,16 @@ def _finish_jira(
 ) -> None:
     summary, links = _notice_from_results(results, extras, purpose=source)
     if source == "resolve":
-        for key, _url in links:
-            known = st.session_state.setdefault("jira_key_status", {})
-            known[key] = "Done"
-        summary = _resolve_against_session(summary, links)
+        known = st.session_state.setdefault("jira_key_status", {})
+        done_now: list[tuple[str, str]] = []
+        for result in results:
+            action = str(result.get("action") or "")
+            key = str(result.get("key") or "")
+            moved = (action == "transitioned" and str(result.get("to") or "") == "Done") or "moved to Done" in action
+            if moved and key and result.get("ok") and not str(result.get("ticket_id") or "").startswith("plan-week-"):
+                known[key] = "Done"
+                done_now.append((key, str(result.get("url") or "")))
+        summary = _resolve_against_session(summary, done_now)
     if ticket_id:
         _remember_ticket_notice(ticket_id, summary, links)
         return

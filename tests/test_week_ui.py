@@ -1032,6 +1032,48 @@ def test_a_resolve_exception_after_creates_counts_the_session():
     assert "isn't connected" not in text
 
 
+def test_a_resolve_that_sends_nothing_keeps_the_cap_and_a_reused_link():
+    import streamlit as st
+
+    from app.streamlit_app import JIRA_NOT_UPDATED, _JiraPace, _notice_failed, _notice_from_results
+
+    st.session_state.jira_activity = []
+    daily, links = _notice_from_results(
+        [{"ok": False, "action": "rate-limited", "scope": "daily", "limit": 150, "key": ""}],
+        purpose="resolve",
+    )
+    assert daily == "Nothing was sent to Jira. Jira daily create limit is 150. No further issues were filed."
+    assert links == []
+    session, _links = _notice_from_results(
+        [{"ok": False, "action": "rate-limited", "scope": "session", "limit": 25, "key": ""}],
+        purpose="resolve",
+    )
+    assert session == "Nothing was sent to Jira. Jira create limit for this session is 25. No further issues were filed."
+    reused, reused_links = _notice_from_results(
+        [
+            {"ok": True, "action": "reused", "key": "INV-9", "url": "https://example/INV-9"},
+            {"ok": False, "action": "rate-limited", "scope": "daily", "limit": 150, "key": ""},
+        ],
+        purpose="resolve",
+    )
+    assert "already in Jira" in reused
+    assert "create limit is 150" in reused
+    assert reused_links == [("INV-9", "https://example/INV-9")]
+    partial = "Closed 1 of your 2 tickets. 1 is still open. 1 could not be closed."
+    mixed = f"Closed 1 of your 1 ticket. 0 are still open. {JIRA_NOT_UPDATED}"
+    assert _notice_failed(partial)
+    assert _notice_failed(mixed)
+    pace = _JiraPace(2, "Resolving in Jira...")
+    pace.tick()
+    recorded: list[str] = []
+    pace.line.markdown = lambda text: recorded.append(str(text))
+    pace.line.empty = lambda: recorded.append("empty")
+    pace.close(partial)
+    assert recorded == ["empty"]
+    assert pace.done == 1
+    assert pace.done != pace.total
+
+
 def test_a_real_cap_after_a_create_is_still_named():
     from app.streamlit_app import _notice_from_results
 
