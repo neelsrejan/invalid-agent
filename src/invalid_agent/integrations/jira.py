@@ -1098,7 +1098,9 @@ class TicketBoard:
             if not self._visitor_may_write(key):
                 return
             # The epic is created beside the first ticket and later only
-            # commented on. It is not one of this session's tickets.
+            # commented on. The session's epic is a container, not a work
+            # ticket, so Resolve leaves it open even though it carries this
+            # session's labels.
             if self._issue_type(key).casefold() == "epic":
                 return
             pending.append(key)

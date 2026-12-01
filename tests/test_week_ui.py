@@ -844,6 +844,43 @@ def test_show_me_does_not_file_and_resolve_closes_the_session_issue(monkeypatch)
         _fresh_ledger()
 
 
+def test_a_failed_resolve_is_counted_in_the_notice():
+    from app.streamlit_app import _SESSION_CAP, _SESSION_CAP_ONLY, _notice_from_results
+
+    done_and_failed, _links = _notice_from_results(
+        [
+            {"ok": True, "action": "transitioned", "to": "Done", "key": "INV-1", "url": ""},
+            {"ok": False, "action": "error", "key": "INV-2", "url": ""},
+        ],
+        purpose="resolve",
+    )
+    assert done_and_failed == (
+        "Closed 1 of your 2 tickets. 0 are still open. INV-1. 1 could not be closed."
+    )
+    done_and_capped, _links = _notice_from_results(
+        [
+            {"ok": True, "action": "transitioned", "to": "Done", "key": "INV-1", "url": ""},
+            {"ok": False, "action": "rate-limited", "scope": "session-writes", "key": "INV-2", "limit": 120},
+        ],
+        purpose="resolve",
+    )
+    assert done_and_capped.startswith("Closed 1 of your 2 tickets.")
+    assert _SESSION_CAP in done_and_capped
+    assert "could not be closed" not in done_and_capped
+    empty, _links = _notice_from_results([], purpose="resolve")
+    assert empty == "Jira was not updated. The ticket stays in the app."
+    keyless, _links = _notice_from_results(
+        [{"ok": False, "action": "rate-limited", "scope": "session-writes", "key": "", "limit": 120}],
+        purpose="resolve",
+    )
+    assert keyless == _SESSION_CAP_ONLY
+    one, _links = _notice_from_results(
+        [{"ok": True, "action": "transitioned", "to": "Done", "key": "INV-9", "url": ""}],
+        purpose="resolve",
+    )
+    assert one.startswith("Closed 1 of your 1 ticket.")
+
+
 def test_notice_counts_match_the_keys_and_a_full_day_is_a_plain_sentence():
     from app.streamlit_app import JIRA_PAUSED, _notice_from_results
 

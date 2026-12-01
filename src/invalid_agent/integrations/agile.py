@@ -117,8 +117,9 @@ def close_remaining(
 ) -> list[dict[str, Any]]:
     """Mark every plan task Done and post the recommendation on the epic.
 
-    The epic itself stays open. It is created beside the first ticket and is
-    not one of the session's tickets. A ticket already at Done is left there.
+    The epic itself stays open. It is this session's epic, created beside the
+    first ticket, but it is a container, not a work ticket, so Resolve leaves
+    it open. A ticket already at Done is left there.
     The rank guard refuses a downward move.
     """
     results: list[dict[str, Any]] = []

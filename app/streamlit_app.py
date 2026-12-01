@@ -816,6 +816,7 @@ def _notice_from_results(
     already: list[tuple[str, str]] = []
     closed: list[tuple[str, str]] = []
     failed = 0
+    failed_named = 0
     still = 0
     calm = ""
     for result in results:
@@ -839,6 +840,8 @@ def _notice_from_results(
             continue
         if action == "rate-limited":
             failed += 1
+            if key:
+                failed_named += 1
             scope = str(result.get("scope") or "")
             limit = int(result.get("limit") or 0)
             if scope == "daily-writes":
@@ -853,6 +856,8 @@ def _notice_from_results(
         if not result.get("ok") or not key:
             if not result.get("ok"):
                 failed += 1
+                if key:
+                    failed_named += 1
             continue
         done = action == "transitioned" and str(result.get("to") or "") == "Done"
         if "moved to Done" in action:
@@ -867,12 +872,19 @@ def _notice_from_results(
             _take_key(updated, key, url)
     if purpose == "resolve":
         done_n = len(closed)
-        yours = done_n + still
+        yours = done_n + still + failed_named
+        if yours == 0:
+            if calm:
+                return (_SESSION_CAP_ONLY if calm == _SESSION_CAP else calm), closed
+            return "Jira was not updated. The ticket stays in the app.", closed
+        noun = "ticket" if yours == 1 else "tickets"
         open_word = "is" if still == 1 else "are"
         names = " ".join(key for key, _url in closed)
-        summary = f"Closed {done_n} of your {yours} tickets. {still} {open_word} still open."
+        summary = f"Closed {done_n} of your {yours} {noun}. {still} {open_word} still open."
         if names:
             summary = f"{summary} {names}."
+        if failed and not calm:
+            summary = f"{summary} {failed} could not be closed."
         if calm:
             summary = f"{summary} {calm}"
         if extras:
