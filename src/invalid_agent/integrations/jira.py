@@ -1072,16 +1072,19 @@ class TicketBoard:
                 moved.setdefault("url", self.browse(key))
                 results.append(moved)
                 continue
-            results.append(
-                {
-                    "ok": False,
-                    "action": "still-open",
-                    "key": key,
-                    "creates": 0,
-                    "error": moved.get("error") or "open",
-                    "url": self.browse(key),
-                }
-            )
+            held = {
+                "ok": False,
+                "action": "still-open",
+                "key": key,
+                "creates": 0,
+                "error": moved.get("error") or "open",
+                "url": self.browse(key),
+            }
+            if moved.get("scope"):
+                held["scope"] = moved.get("scope")
+            if moved.get("limit"):
+                held["limit"] = moved.get("limit")
+            results.append(held)
         return results
 
     def _rate_limited(self, limit: int, *, scope: str) -> dict[str, Any]:

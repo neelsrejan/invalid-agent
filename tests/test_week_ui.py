@@ -656,6 +656,7 @@ def test_plan_status_does_not_follow_the_next_case(monkeypatch):
     app.session_state["story_week"] = 4
     app.session_state["finished"] = False
     app.session_state["jira_plan_status"] = statuses
+    app.session_state["jira_still_open"] = ["INV-129"]
     app.session_state["jira_plan_keys"] = {task["id"]: f"INV-{task['id']}" for task in plan["tasks"]}
     app.session_state["jira_plan_weeks"] = {task["id"]: int(task["sim_week"]) for task in plan["tasks"]}
     app.run()
@@ -669,6 +670,7 @@ def test_plan_status_does_not_follow_the_next_case(monkeypatch):
     assert "AlphaOnly" not in _visible(app)
     assert app.session_state["jira_plan_status"] == {}
     assert app.session_state["jira_plan_keys"] == {}
+    assert app.session_state["jira_still_open"] == []
     app.session_state["unlocked_week"] = 4
     app.session_state["story_week"] = 4
     app.run()

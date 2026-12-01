@@ -176,6 +176,8 @@ def _init_state(ids: list[str]) -> None:
         st.session_state.jira_write_unlocked = False
     if "jira_writes" not in st.session_state:
         st.session_state.jira_writes = 0
+    if not isinstance(st.session_state.get("jira_still_open"), list):
+        st.session_state.jira_still_open = []
     if not st.session_state.get("jira_session_id"):
         import secrets
 
@@ -206,6 +208,7 @@ def _init_state(ids: list[str]) -> None:
         st.session_state.jira_plan_keys = {}
         st.session_state.jira_plan_weeks = {}
         st.session_state.jira_plan_status = {}
+        st.session_state.jira_still_open = []
         st.session_state.jira_status_error = False
         st.session_state.jira_status_at = 0
         st.session_state._scroll_week = None
@@ -805,6 +808,7 @@ def _notice_from_results(
     already: list[tuple[str, str]] = []
     closed: list[tuple[str, str]] = []
     failed = 0
+    still = 0
     calm = ""
     for result in results:
         if result.get("supported") is False or (result.get("supported") is True and not result.get("key")):
@@ -813,6 +817,17 @@ def _notice_from_results(
         key = str(result.get("key") or "")
         url = str(result.get("url") or "")
         if action == "still-open":
+            still += 1
+            scope = str(result.get("scope") or "")
+            limit = int(result.get("limit") or 0)
+            if scope == "daily-writes":
+                calm = JIRA_PAUSED
+            elif scope == "session-writes":
+                calm = _SESSION_CAP
+            elif scope == "daily":
+                calm = f"Jira daily create limit is {limit or 150}. No further issues were filed."
+            elif scope == "session":
+                calm = f"Jira create limit for this session is {limit or 25}. No further issues were filed."
             continue
         if action == "rate-limited":
             failed += 1
@@ -857,6 +872,8 @@ def _notice_from_results(
         rest.append(f"Updated {len(updated)}")
     if already:
         rest.append(f"{len(already)} already in Jira")
+    if still:
+        rest.append(f"{still} still open")
     if failed and not calm:
         rest.append(f"{failed} not updated")
     if rest:
@@ -2075,6 +2092,29 @@ def _scroll_to_week(week: int) -> None:
     )
 
 
+def _plan_statuses_from_results(
+    results: list[dict],
+    planned: dict[str, str],
+    previous: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Statuses for the burndown. A move wins. A create or reuse with no move is To Do."""
+    statuses = dict(previous or {})
+    for result in results:
+        ticket_id = str(result.get("ticket_id") or "")
+        if not ticket_id.startswith("plan-") or ticket_id.count("-") != 1:
+            continue
+        task_id = ticket_id.removeprefix("plan-")
+        moved_to = str(result.get("to") or "")
+        action = str(result.get("action") or "")
+        if moved_to:
+            statuses[task_id] = moved_to
+        elif action == "already":
+            statuses[task_id] = planned.get(task_id) or statuses.get(task_id) or "To Do"
+        elif action in {"created", "reused"} and task_id not in statuses:
+            statuses[task_id] = "To Do"
+    return statuses
+
+
 def _sync_plan(view: dict, scenario: dict, week: int) -> None:
     if not _jira_write_allowed():
         _remember_notice("Jira isn't configured. These tickets stay in the app.", "plan")
@@ -2125,13 +2165,12 @@ def _sync_plan(view: dict, scenario: dict, week: int) -> None:
     elif sprint.get("supported") is True:
         st.session_state.jira_sprint_name = str(sprint.get("sprint_name") or "")
     _save_writes(board)
-    statuses = dict(st.session_state.get("jira_plan_status") or {})
-    for result in results:
-        ticket_id = str(result.get("ticket_id") or "")
-        moved_to = str(result.get("to") or "")
-        if ticket_id.startswith("plan-") and ticket_id.count("-") == 1 and moved_to:
-            statuses[ticket_id.removeprefix("plan-")] = moved_to
-    st.session_state.jira_plan_status = statuses
+    planned = {str(task.get("id") or ""): str(task.get("status") or "To Do") for task in tasks}
+    st.session_state.jira_plan_status = _plan_statuses_from_results(
+        results,
+        planned,
+        dict(st.session_state.get("jira_plan_status") or {}),
+    )
     st.session_state.jira_status_at = time.time()
     _finish_jira(results, "plan", extras)
 

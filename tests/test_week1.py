@@ -313,8 +313,12 @@ def test_missing_model_answers_from_python_and_does_not_unlock(monkeypatch):
     assert "I can look up" not in counted["text"]
     down = _talk("which companies are over 1%", _Down())
     assert down["confirmed"] is False
-    assert "Roche" in down["text"]
+    assert down["text"].startswith("Over 1% with enough reports: Roche")
     assert "I can look up" not in down["text"]
+    assert fallback_calls == []
+    missed = _talk("Is this a field issue?", _Down())
+    assert missed["confirmed"] is False
+    assert "Roche, Abbott Labs, and Siemens are over 1%." in missed["text"]
     assert fallback_calls
     assert fallback_calls[0]["timeout"] == 15
 

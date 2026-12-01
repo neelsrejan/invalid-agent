@@ -78,6 +78,10 @@ def judge_week1(message: str, view: dict[str, Any], client: Any | None) -> Week1
         from invalid_agent.ui.weeks import _small_company_sentence
 
         return Week1Verdict(_small_company_sentence(facts), False, "chip", ())
+    if "which companies are over 1" in cleaned:
+        from invalid_agent.ui.explore import threshold_sentence
+
+        return Week1Verdict(threshold_sentence(facts), False, "chip", ())
     if client is None:
         return _python(message, facts, "no model")
     raw = _complete(client, message, facts)
@@ -91,12 +95,7 @@ def judge_week1(message: str, view: dict[str, Any], client: Any | None) -> Week1
     if parsed is None:
         return _python(message, facts, "unparsed")
     prose, payload = parsed
-    verdict = _guard(message, facts, prose, payload)
-    if "which companies are over 1" in cleaned:
-        from invalid_agent.ui.explore import threshold_sentence
-
-        return Week1Verdict(threshold_sentence(facts), False, "chip", ())
-    return verdict
+    return _guard(message, facts, prose, payload)
 
 
 def compact_table(facts: dict[str, Any]) -> str:
