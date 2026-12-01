@@ -54,6 +54,7 @@ def week_intro(step_id: str) -> str:
 
 
 def progress_caption(week: int, step_title: str) -> str:
+    """Unused by the guided page. The week title is the only heading."""
     return f"Week {int(week)} of 4. This step: {step_title}."
 
 

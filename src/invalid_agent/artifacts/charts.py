@@ -59,7 +59,7 @@ def p_chart_figure(
 
 
 def pareto_key(rows: list[dict[str, Any]]) -> str:
-    """One line per code on the chart, using the shared code-to-phrase map."""
+    """Unused by the guided page. Kept for the chart module and its tests."""
     lines: list[str] = []
     seen: list[str] = []
     for row in rows:

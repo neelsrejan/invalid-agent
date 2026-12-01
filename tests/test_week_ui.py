@@ -602,7 +602,7 @@ def test_a_rerun_does_not_read_jira_status(monkeypatch):
 
     app = _click_key(app, "jira-refresh-status")
     assert len(status_gets()) == 1
-    assert "Task 1 is To Do" in _visible(app)
+    assert "step 1 is To Do" in _visible(app)
     app.run()
     assert len(status_gets()) == 1
     app = _click_key(app, "jira-refresh-status")
@@ -897,15 +897,139 @@ def test_start_over_returns_to_week_one_and_keeps_jira_keys(monkeypatch):
 
 
 def test_a_blocked_create_with_no_ticket_does_not_announce_the_cap():
+    import streamlit as st
+
     from app.streamlit_app import _notice_from_results
 
+    st.session_state.jira_activity = []
     text, links = _notice_from_results(
         [{"ok": False, "action": "rate-limited", "scope": "daily", "limit": 150, "key": ""}]
     )
-    assert "create limit" not in text
-    assert "isn't connected" in text
-    assert "Nothing was sent" in text
+    assert text.startswith("Nothing was sent to Jira.")
+    assert "Jira daily create limit is 150" in text
+    assert "isn't connected" not in text
     assert links == []
+
+
+def test_a_session_cap_after_earlier_creates_keeps_the_cap():
+    import streamlit as st
+
+    from app.streamlit_app import _notice_from_results
+
+    st.session_state.jira_activity = [{"key": "INV-4", "action": "created", "url": "https://example/INV-4"}]
+    text, links = _notice_from_results(
+        [{"ok": False, "action": "rate-limited", "scope": "session", "limit": 25, "key": ""}]
+    )
+    assert "isn't connected" not in text
+    assert "Nothing was sent" not in text
+    assert "create limit for this session is 25" in text
+    assert links == []
+
+
+def test_a_reused_ticket_plus_a_cap_keeps_the_link_and_the_cap():
+    from app.streamlit_app import _notice_from_results
+
+    text, links = _notice_from_results(
+        [
+            {"ok": True, "action": "reused", "key": "INV-9", "url": "https://example/INV-9"},
+            {"ok": False, "action": "rate-limited", "scope": "daily", "limit": 150, "key": ""},
+        ]
+    )
+    assert "already in Jira" in text
+    assert "create limit is 150" in text
+    assert "isn't connected" not in text
+    assert links == [("INV-9", "https://example/INV-9")]
+
+
+def test_each_visible_item_is_one_tick_and_a_failed_close_is_not_full():
+    import streamlit as st
+
+    from app.streamlit_app import (
+        JIRA_NOT_UPDATED,
+        _JiraPace,
+        _notice_failed,
+        _sync_drafts_body,
+        _sync_findings_body,
+        _sync_resolution_body,
+    )
+
+    class Board:
+        def browse(self, key):
+            return f"https://example/{key}"
+
+        def sync_step(self, **kwargs):
+            return {"ok": True, "action": "commented", "key": kwargs["key"], "to": kwargs.get("status")}
+
+        def link(self, parent, child):
+            return {"ok": True, "action": "linked", "key": child}
+
+        def close_session_issues(self, **kwargs):
+            assert kwargs.get("on_progress") is None
+            return []
+
+        def issue_status(self, key):
+            return {"ok": True, "status": "To Do"}
+
+    class Counter:
+        def __init__(self):
+            self.n = 0
+            self.action = ""
+            self.box = type("Box", (), {"update": staticmethod(lambda *args, **kwargs: None)})()
+            self.line = type("Line", (), {"empty": staticmethod(lambda *args, **kwargs: None)})()
+
+        def tick(self, *_args):
+            self.n += 1
+
+    def filed(_board, item):
+        return {"ok": True, "action": "created", "key": "INV-1", "ticket_id": item.get("id"), "url": "https://example/INV-1"}
+
+    import app.streamlit_app as page
+
+    original = page._ensure_filed
+    page._ensure_filed = filed
+    try:
+        st.session_state.jira_keys = {}
+        st.session_state.jira_plan_keys = {}
+        st.session_state.jira_activity = []
+        st.session_state.jira_creates = 0
+        st.session_state.jira_key_status = {}
+        st.session_state.scenario_id = "missing"
+        st.session_state.open_items = [
+            {"id": "W1-a", "week": 1, "kind": "ticket", "company": "Roche", "text": "A", "message": "m"},
+            {"id": "W1-b", "week": 1, "kind": "ticket", "company": "Abbott", "text": "B", "message": "m"},
+            {"id": "W2-a", "week": 2, "kind": "ticket", "company": "Roche", "code": "INV-MECH", "text": "C", "message": "m", "title": "C", "branch": "Machine"},
+        ]
+        view = {"explore": {}}
+        drafts = Counter()
+        _sync_drafts_body(Board(), view, drafts)
+        assert drafts.n == 2
+        findings = Counter()
+        _sync_findings_body(Board(), view, findings)
+        assert findings.n == 1
+        resolve = Counter()
+        _sync_resolution_body(Board(), view, resolve)
+        assert resolve.n == 3
+    finally:
+        page._ensure_filed = original
+    pace = _JiraPace(6, "Resolving in Jira...")
+    pace.tick()
+    pace.close(JIRA_NOT_UPDATED)
+    assert _notice_failed(JIRA_NOT_UPDATED)
+    assert pace.done == 1
+    assert pace.done != pace.total
+
+
+def test_a_resolve_exception_after_creates_counts_the_session():
+    import streamlit as st
+
+    from app.streamlit_app import JIRA_NOT_UPDATED, _resolve_against_session
+
+    st.session_state.jira_activity = [{"key": "INV-1", "action": "created", "url": "https://example/INV-1"}]
+    st.session_state.jira_key_status = {"INV-1": "Done"}
+    text = _resolve_against_session(JIRA_NOT_UPDATED, [])
+    assert "Closed 1 of your 1" in text
+    assert "Jira was not updated" in text
+    assert "isn't connected" not in text
 
 
 def test_a_real_cap_after_a_create_is_still_named():
