@@ -1038,11 +1038,22 @@ def test_a_resolve_that_sends_nothing_keeps_the_cap_and_a_reused_link():
     from app.streamlit_app import JIRA_NOT_UPDATED, _JiraPace, _notice_failed, _notice_from_results
 
     st.session_state.jira_activity = []
+    st.session_state.jira_keys = {}
+    st.session_state.jira_plan_keys = {}
+    st.session_state.open_items = [
+        {"id": "W1-roche", "week": 1, "kind": "ticket", "text": "Roche ticket", "status": "Open"},
+        {"id": "W1-abbott", "week": 1, "kind": "ticket", "text": "Abbott ticket", "status": "Open"},
+    ]
     daily, links = _notice_from_results(
         [{"ok": False, "action": "rate-limited", "scope": "daily", "limit": 150, "key": ""}],
         purpose="resolve",
     )
-    assert daily == "Nothing was sent to Jira. Jira daily create limit is 150. No further issues were filed."
+    assert daily == (
+        "Closed 0 of your 2 tickets. 2 are still open. "
+        "These tickets were never filed in Jira today because the daily limit was reached, "
+        "so there is nothing to close."
+    )
+    assert "create limit" not in daily
     assert links == []
     session, _links = _notice_from_results(
         [{"ok": False, "action": "rate-limited", "scope": "session", "limit": 25, "key": ""}],
@@ -1085,6 +1096,68 @@ def test_a_real_cap_after_a_create_is_still_named():
     )
     assert "Created 1" in text
     assert "create limit is 150" in text
+
+
+def test_a_jira_click_shows_the_notice_without_another_interaction(monkeypatch):
+    from test_jira_board import MemorySite
+
+    _fresh_ledger()
+    try:
+        _set_jira(monkeypatch, passcode=None)
+        _patch_jira_transport(monkeypatch, MemorySite())
+        monkeypatch.setattr(
+            "invalid_agent.integrations.jira.TicketBoard._created_today",
+            lambda self: 150,
+        )
+        _scenario, _frame, app = _boot(monkeypatch)
+        _set_jira(monkeypatch, passcode=None)
+        app.run()
+        app = _click_key(app, "jira-sync-plan")
+        warnings = [str(item.value) for item in app.warning]
+        assert any(
+            "Nothing was sent to Jira." in text and "Jira daily create limit is 150" in text
+            for text in warnings
+        )
+        assert "create limit" not in _success_text(app)
+    finally:
+        _fresh_ledger()
+
+
+def test_resolve_of_unfiled_tickets_does_not_announce_a_create(monkeypatch):
+    from test_jira_board import MemorySite
+
+    _fresh_ledger()
+    try:
+        _set_jira(monkeypatch, passcode=None)
+        _patch_jira_transport(monkeypatch, MemorySite())
+        monkeypatch.setattr(
+            "invalid_agent.integrations.jira.TicketBoard._created_today",
+            lambda self: 150,
+        )
+        _scenario, _frame, app = _boot(monkeypatch)
+        _set_jira(monkeypatch, passcode=None)
+        app.session_state["unlocked_week"] = 4
+        app.session_state["story_week"] = 4
+        app.session_state["jira_keys"] = {}
+        app.session_state["jira_plan_keys"] = {}
+        app.session_state["jira_activity"] = []
+        app.run()
+        app = _click_key(app, "jira-resolve")
+        warnings = " ".join(str(item.value) for item in app.warning)
+        assert "were never filed in Jira today because the daily limit was reached" in warnings
+        assert "so there is nothing to close." in warnings
+        assert "create limit" not in warnings
+        assert "nothing to close" not in _success_text(app)
+        open_tickets = [
+            item
+            for item in app.session_state["open_items"]
+            if item.get("kind") == "ticket"
+            and str(item.get("text") or "").strip()
+            and str(item.get("status") or "").casefold() != "done"
+        ]
+        assert f"Closed 0 of your {len(open_tickets)} " in warnings
+    finally:
+        _fresh_ledger()
 
 
 def test_connected_plan_sync_uses_the_plan_tasks_expander(monkeypatch):

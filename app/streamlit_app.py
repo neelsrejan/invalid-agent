@@ -624,8 +624,8 @@ def _render_ticket(ticket_id: str, rows: list[tuple[Path, dict, str]]) -> None:
         return
     st.markdown(f"**Id.** {ticket_id}")
     st.markdown(f"**Company.** {item.get('company') or ''}")
-    _show_ticket_banner(ticket_id)
     _jira_ticket_button(item)
+    _show_ticket_banner(ticket_id)
     st.markdown(f"**Title.** {item.get('title') or ''}")
     st.markdown(f"**Status.** {_status_word(str(item.get('status') or 'To Do'))}")
     st.markdown(f"**Opened.** Week {int(item.get('week') or 0)}")
@@ -764,6 +764,18 @@ def _open_ticket_count() -> int:
     return len(_open_tickets())
 
 
+def _never_filed_resolve_notice() -> str:
+    """Resolve cannot create. A daily cap with no filed tickets is a close of zero."""
+    count = _open_ticket_count()
+    noun = "ticket" if count == 1 else "tickets"
+    verb = "is" if count == 1 else "are"
+    return (
+        f"Closed 0 of your {count} {noun}. {count} {verb} still open. "
+        "These tickets were never filed in Jira today because the daily limit was reached, "
+        "so there is nothing to close."
+    )
+
+
 def _nothing_sent_notice(source: str) -> str:
     """Only the not-configured and missing-board branches use this."""
     if source != "resolve":
@@ -791,7 +803,7 @@ def _progress_label(done: int, total: int, action: str = "") -> str:
 
 
 class _JiraPace:
-    """Update the status line as each Jira call finishes."""
+    """Update the status line as each item starts."""
 
     def __init__(self, total: int, action: str = "") -> None:
         self.total = max(int(total), 1)
@@ -944,6 +956,13 @@ def _notice_from_results(
         yours = done_n + still + failed_named
         if yours == 0:
             links = closed + created + updated + already
+            filed_before = bool(
+                _session_created_keys()
+                or st.session_state.get("jira_keys")
+                or st.session_state.get("jira_plan_keys")
+            )
+            if not links and not filed_before and str(calm).startswith("Jira daily create limit"):
+                return _never_filed_resolve_notice(), links
             if not links and _is_create_cap(calm) and not _session_created_keys():
                 return f"{NOTHING_SENT} {calm}", links
             if not links and calm == _SESSION_CAP:
@@ -1087,21 +1106,19 @@ def _finish_jira(
 
 
 def _jira_click(label: str, key: str, job: str) -> bool:
-    """Arm a Jira button, then run it on the next pass with every Jira button disabled.
+    """Run this Jira job in the click that pressed the button.
 
-    The click only stores the job. The following run does the work. ``jira_running``
-    refuses a second start if this run is already sending.
+    The notice is drawn later in the same run. ``jira_running`` refuses a second
+    start if this run is already sending. A leftover ``jira_busy`` flag keeps the
+    button disabled until the page finishes a run.
     """
     busy = str(st.session_state.get("jira_busy") or "")
-    if st.button(label, key=key, disabled=bool(busy)) and not busy and not st.session_state.get("jira_running"):
-        st.session_state.jira_busy = job
-        st.session_state.jira_job = job
-        st.rerun()
-    if busy == job and st.session_state.get("jira_job") == job and not st.session_state.get("jira_running"):
-        st.session_state.jira_job = ""
-        st.session_state.jira_running = job
-        return True
-    return False
+    clicked = st.button(label, key=key, disabled=bool(busy))
+    if not clicked or busy or st.session_state.get("jira_running"):
+        return False
+    st.session_state.jira_busy = job
+    st.session_state.jira_running = job
+    return True
 
 
 def _end_jira_job() -> None:
@@ -1210,7 +1227,10 @@ def _show_ticket_banner(ticket_id: str) -> None:
     stored = int(notice.get("week") or 0)
     if stored and stored != week:
         return
-    st.success(text)
+    if _notice_failed(text):
+        st.warning(text)
+    else:
+        st.success(text)
     links = list(notice.get("links") or [])
     if not links:
         return
