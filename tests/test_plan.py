@@ -68,7 +68,8 @@ def test_gantt_figure_labels_each_plan_task():
             continue
         labels.extend(str(value) for value in y)
     assert any("Confirm rate, interval, and strata" in label for label in labels)
-    assert "T11" in " ".join(labels)
+    assert any("Written update for the lab director" in label for label in labels)
+    assert "T11" not in " ".join(labels)
     title = str(figure.layout.title.text)
     assert "simulation" in title
     assert "not for clinical use" in title.casefold()

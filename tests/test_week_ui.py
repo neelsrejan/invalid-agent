@@ -63,7 +63,7 @@ def test_action_items_follow_the_goal_and_link_to_a_ticket(monkeypatch):
     visible = _visible(app)
     assert "Action Items" in visible
     assert "W1 (Independent review to Roche): Data alert: field validity issue above 1%" in visible
-    assert "Jira isn't configured. These tickets stay in the app." in visible
+    assert "Jira isn't connected in this session. Nothing was sent." in visible
     assert not any(str(button.key or "").startswith("jira-") for button in app.button)
     for name in expected:
         assert name in visible
@@ -130,17 +130,8 @@ def test_action_items_follow_the_goal_and_link_to_a_ticket(monkeypatch):
         assert name in visible
     assert 'target="_self"' not in visible
     assert "?ticket=" not in visible
-    from invalid_agent.artifacts.charts import pareto_key
-
-    for bundle in (view.get("explore") or {}).get("cause_sets") or []:
-        rows = [{**row, "cumulative_share": row.get("cumulative") or 0} for row in bundle.get("pareto") or []]
-        key = pareto_key(rows)
-        assert key
-        assert key in visible
-        for line in key.splitlines():
-            code = line.removeprefix("- ").split(" = ", 1)[0]
-            assert code in visible
-            assert f"{code} = " in visible
+    assert "INV-MECH" not in visible
+    assert "mechanical problem" in visible
 
 
 def test_show_me_creates_the_same_action_items_once(monkeypatch):
@@ -311,7 +302,11 @@ def test_every_case_week_and_step_renders(monkeypatch):
                 assert "T12" not in visible
                 assert "Download the charter" not in visible
             elif week < 4:
-                assert "Hold. Lab tests passed, but complaints in the field did not fall" in visible
+                if case_id == "openfda_jje":
+                    assert "Lab tests passed" not in visible
+                    assert "were over 1% in week 1" in visible
+                else:
+                    assert "Hold. Lab tests passed, but complaints in the field did not fall" in visible
                 assert "T12" not in visible
                 assert "Download the charter" not in visible
             else:
@@ -353,7 +348,7 @@ def test_practice_closeout_draws_the_rate_chart_and_the_plan(monkeypatch):
     assert "what-if on this same file" in visible
     assert "Each bar is one task on the investigation plan" in visible
     assert "not a clinical timeline" in visible
-    assert "The longest chain is T1, T4, T5, T6, T8, T10." in visible
+    assert "The longest chain is step 1, step 4, step 5, step 6, step 8, step 10." in visible
     assert "Owners by week" in visible
     assert "Hold. Lab tests passed, but complaints in the field did not fall" in visible
     assert "Synthetic rates" not in visible
@@ -607,7 +602,7 @@ def test_a_rerun_does_not_read_jira_status(monkeypatch):
 
     app = _click_key(app, "jira-refresh-status")
     assert len(status_gets()) == 1
-    assert "Task 1 is To Do" in _visible(app)
+    assert "step 1 is To Do" in _visible(app)
     app.run()
     assert len(status_gets()) == 1
     app = _click_key(app, "jira-refresh-status")
@@ -664,7 +659,7 @@ def test_plan_status_does_not_follow_the_next_case(monkeypatch):
     assert not app.exception, app.exception
     visible = _visible(app)
     assert "AlphaOnly" in visible
-    assert "points on the plan are Done" in visible
+    assert "The plan chart is not the ticket list" in visible
     app.session_state["scenario_id"] = "drift_clear"
     app.run()
     assert not app.exception, app.exception
@@ -758,8 +753,9 @@ def test_week_two_chip_answers_roche_with_mech_and_nor(monkeypatch):
     assert not app.exception, app.exception
     visible = _visible(app)
     assert "doesn't match" not in visible.casefold()
-    assert "INV-MECH" in visible
-    assert "INV-NOR" in visible
+    assert "mechanical problem" in visible
+    assert "no usable result" in visible
+    assert "INV-MECH" not in visible
     assert "INV-USR (no usable result)" not in visible
 
 
@@ -898,6 +894,220 @@ def test_start_over_returns_to_week_one_and_keeps_jira_keys(monkeypatch):
     assert app.session_state["jira_keys"] == keys
     assert app.session_state["jira_plan_keys"] == plan_keys
     assert app.session_state["jira_key_status"] == statuses
+
+
+def test_a_blocked_create_with_no_ticket_does_not_announce_the_cap():
+    import streamlit as st
+
+    from app.streamlit_app import _notice_from_results
+
+    st.session_state.jira_activity = []
+    text, links = _notice_from_results(
+        [{"ok": False, "action": "rate-limited", "scope": "daily", "limit": 150, "key": ""}]
+    )
+    assert text.startswith("Nothing was sent to Jira.")
+    assert "Jira daily create limit is 150" in text
+    assert "isn't connected" not in text
+    assert links == []
+
+
+def test_a_session_cap_after_earlier_creates_keeps_the_cap():
+    import streamlit as st
+
+    from app.streamlit_app import _notice_from_results
+
+    st.session_state.jira_activity = [{"key": "INV-4", "action": "created", "url": "https://example/INV-4"}]
+    text, links = _notice_from_results(
+        [{"ok": False, "action": "rate-limited", "scope": "session", "limit": 25, "key": ""}]
+    )
+    assert "isn't connected" not in text
+    assert "Nothing was sent" not in text
+    assert "create limit for this session is 25" in text
+    assert links == []
+
+
+def test_a_reused_ticket_plus_a_cap_keeps_the_link_and_the_cap():
+    from app.streamlit_app import _notice_from_results
+
+    text, links = _notice_from_results(
+        [
+            {"ok": True, "action": "reused", "key": "INV-9", "url": "https://example/INV-9"},
+            {"ok": False, "action": "rate-limited", "scope": "daily", "limit": 150, "key": ""},
+        ]
+    )
+    assert "already in Jira" in text
+    assert "create limit is 150" in text
+    assert "isn't connected" not in text
+    assert links == [("INV-9", "https://example/INV-9")]
+
+
+def test_each_visible_item_is_one_tick_and_a_failed_close_is_not_full():
+    import streamlit as st
+
+    from app.streamlit_app import (
+        JIRA_NOT_UPDATED,
+        _JiraPace,
+        _notice_failed,
+        _sync_drafts_body,
+        _sync_findings_body,
+        _sync_resolution_body,
+    )
+
+    class Board:
+        def browse(self, key):
+            return f"https://example/{key}"
+
+        def sync_step(self, **kwargs):
+            return {"ok": True, "action": "commented", "key": kwargs["key"], "to": kwargs.get("status")}
+
+        def link(self, parent, child):
+            return {"ok": True, "action": "linked", "key": child}
+
+        def close_session_issues(self, **kwargs):
+            assert kwargs.get("on_progress") is None
+            return []
+
+        def issue_status(self, key):
+            return {"ok": True, "status": "To Do"}
+
+    class Counter:
+        def __init__(self):
+            self.n = 0
+            self.action = ""
+            self.box = type("Box", (), {"update": staticmethod(lambda *args, **kwargs: None)})()
+            self.line = type("Line", (), {"empty": staticmethod(lambda *args, **kwargs: None)})()
+
+        def tick(self, *_args):
+            self.n += 1
+
+    def filed(_board, item):
+        return {"ok": True, "action": "created", "key": "INV-1", "ticket_id": item.get("id"), "url": "https://example/INV-1"}
+
+    import app.streamlit_app as page
+
+    original = page._ensure_filed
+    page._ensure_filed = filed
+    try:
+        st.session_state.jira_keys = {}
+        st.session_state.jira_plan_keys = {}
+        st.session_state.jira_activity = []
+        st.session_state.jira_creates = 0
+        st.session_state.jira_key_status = {}
+        st.session_state.scenario_id = "missing"
+        st.session_state.open_items = [
+            {"id": "W1-a", "week": 1, "kind": "ticket", "company": "Roche", "text": "A", "message": "m"},
+            {"id": "W1-b", "week": 1, "kind": "ticket", "company": "Abbott", "text": "B", "message": "m"},
+            {"id": "W2-a", "week": 2, "kind": "ticket", "company": "Roche", "code": "INV-MECH", "text": "C", "message": "m", "title": "C", "branch": "Machine"},
+        ]
+        view = {"explore": {}}
+        drafts = Counter()
+        _sync_drafts_body(Board(), view, drafts)
+        assert drafts.n == 2
+        findings = Counter()
+        _sync_findings_body(Board(), view, findings)
+        assert findings.n == 1
+        resolve = Counter()
+        _sync_resolution_body(Board(), view, resolve)
+        assert resolve.n == 3
+    finally:
+        page._ensure_filed = original
+    pace = _JiraPace(6, "Resolving in Jira...")
+    pace.tick()
+    pace.close(JIRA_NOT_UPDATED)
+    assert _notice_failed(JIRA_NOT_UPDATED)
+    assert pace.done == 1
+    assert pace.done != pace.total
+
+
+def test_a_resolve_exception_after_creates_counts_the_session():
+    import streamlit as st
+
+    from app.streamlit_app import JIRA_NOT_UPDATED, _resolve_against_session
+
+    st.session_state.jira_activity = [{"key": "INV-1", "action": "created", "url": "https://example/INV-1"}]
+    st.session_state.jira_key_status = {"INV-1": "Done"}
+    text = _resolve_against_session(JIRA_NOT_UPDATED, [])
+    assert "Closed 1 of your 1" in text
+    assert "Jira was not updated" in text
+    assert "isn't connected" not in text
+
+
+def test_a_resolve_that_sends_nothing_keeps_the_cap_and_a_reused_link():
+    import streamlit as st
+
+    from app.streamlit_app import JIRA_NOT_UPDATED, _JiraPace, _notice_failed, _notice_from_results
+
+    st.session_state.jira_activity = []
+    daily, links = _notice_from_results(
+        [{"ok": False, "action": "rate-limited", "scope": "daily", "limit": 150, "key": ""}],
+        purpose="resolve",
+    )
+    assert daily == "Nothing was sent to Jira. Jira daily create limit is 150. No further issues were filed."
+    assert links == []
+    session, _links = _notice_from_results(
+        [{"ok": False, "action": "rate-limited", "scope": "session", "limit": 25, "key": ""}],
+        purpose="resolve",
+    )
+    assert session == "Nothing was sent to Jira. Jira create limit for this session is 25. No further issues were filed."
+    reused, reused_links = _notice_from_results(
+        [
+            {"ok": True, "action": "reused", "key": "INV-9", "url": "https://example/INV-9"},
+            {"ok": False, "action": "rate-limited", "scope": "daily", "limit": 150, "key": ""},
+        ],
+        purpose="resolve",
+    )
+    assert "already in Jira" in reused
+    assert "create limit is 150" in reused
+    assert reused_links == [("INV-9", "https://example/INV-9")]
+    partial = "Closed 1 of your 2 tickets. 1 is still open. 1 could not be closed."
+    mixed = f"Closed 1 of your 1 ticket. 0 are still open. {JIRA_NOT_UPDATED}"
+    assert _notice_failed(partial)
+    assert _notice_failed(mixed)
+    pace = _JiraPace(2, "Resolving in Jira...")
+    pace.tick()
+    recorded: list[str] = []
+    pace.line.markdown = lambda text: recorded.append(str(text))
+    pace.line.empty = lambda: recorded.append("empty")
+    pace.close(partial)
+    assert recorded == ["empty"]
+    assert pace.done == 1
+    assert pace.done != pace.total
+
+
+def test_a_real_cap_after_a_create_is_still_named():
+    from app.streamlit_app import _notice_from_results
+
+    text, _links = _notice_from_results(
+        [
+            {"ok": True, "action": "created", "key": "INV-1", "url": "https://example/INV-1"},
+            {"ok": False, "action": "rate-limited", "scope": "daily", "limit": 150, "key": ""},
+        ]
+    )
+    assert "Created 1" in text
+    assert "create limit is 150" in text
+
+
+def test_connected_plan_sync_uses_the_plan_tasks_expander(monkeypatch):
+    from test_jira_board import MemorySite
+
+    _fresh_ledger()
+    try:
+        _set_jira(monkeypatch, passcode=None)
+        _patch_jira_transport(monkeypatch, MemorySite())
+        _scenario, _frame, app = _boot(monkeypatch)
+        _set_jira(monkeypatch, passcode=None)
+        app.run()
+        app = _click_key(app, "jira-sync-plan")
+        labels = [str(item.label) for item in app.expander]
+        assert "Plan tasks" in labels
+        assert "Tickets closed" not in labels
+        app.session_state["unlocked_week"] = 2
+        app.session_state["story_week"] = 2
+        app.run()
+        assert "jira-sync-plan" not in _button_keys(app)
+        assert "jira-sync-drafts" in _button_keys(app)
+    finally:
+        _fresh_ledger()
 
 
 def test_a_plan_move_does_not_announce_a_create_limit():

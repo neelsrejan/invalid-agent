@@ -35,7 +35,7 @@ def _frame(plan: dict) -> pd.DataFrame:
             name = name.replace("5 Whys", "5 Whys (asking why five times)")
         rows.append(
             {
-                "task": f"{task['id']}  {name}",
+                "task": f"{int(task['id'][1:])}. {name}" if str(task["id"]).startswith("T") and str(task["id"])[1:].isdigit() else name,
                 "owner": task["owner"],
                 "start": task["start"],
                 "end": task["end"],
