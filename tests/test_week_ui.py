@@ -711,7 +711,6 @@ def test_sync_plan_banner_names_a_key_and_clears_on_the_next_week(monkeypatch):
         assert "NaT" not in _visible(app)
         assert "Press Show me to see this week's finding." in _visible(app)
         app.session_state["jira_busy"] = "plan"
-        app.session_state["jira_job"] = ""
         app.run()
         held = next(item for item in app.button if item.key == "jira-sync-plan")
         assert held.disabled is True
@@ -1055,6 +1054,18 @@ def test_a_resolve_that_sends_nothing_keeps_the_cap_and_a_reused_link():
     )
     assert "create limit" not in daily
     assert links == []
+    st.session_state.open_items = []
+    empty, empty_links = _notice_from_results(
+        [{"ok": False, "action": "rate-limited", "scope": "daily", "limit": 150, "key": ""}],
+        purpose="resolve",
+    )
+    assert empty == (
+        "Nothing was sent to Jira. These tickets were never filed in Jira today "
+        "because the daily limit was reached, so there is nothing to close."
+    )
+    assert "Closed 0 of your 0" not in empty
+    assert _notice_failed(empty)
+    assert empty_links == []
     session, _links = _notice_from_results(
         [{"ok": False, "action": "rate-limited", "scope": "session", "limit": 25, "key": ""}],
         purpose="resolve",
@@ -1119,6 +1130,52 @@ def test_a_jira_click_shows_the_notice_without_another_interaction(monkeypatch):
             for text in warnings
         )
         assert "create limit" not in _success_text(app)
+    finally:
+        _fresh_ledger()
+
+
+def test_the_plan_button_is_disabled_while_the_send_runs(monkeypatch):
+    import sys
+
+    import streamlit as st
+    from streamlit.runtime.scriptrunner import get_script_run_ctx
+    from streamlit.testing.v1.element_tree import parse_tree_from_messages
+
+    from test_jira_board import MemorySite
+
+    _fresh_ledger()
+    try:
+        _set_jira(monkeypatch, passcode=None)
+        _patch_jira_transport(monkeypatch, MemorySite())
+        _scenario, _frame, app = _boot(monkeypatch)
+        _set_jira(monkeypatch, passcode=None)
+        app.run()
+        seen = {"writes": 0, "busy": "", "disabled": None}
+
+        def spy(view, scenario, week):
+            del view, scenario, week
+            ctx = get_script_run_ctx()
+            runner = ctx._enqueue.__self__
+            app._tree = parse_tree_from_messages(runner.forward_msgs())
+            seen["busy"] = str(app.session_state.get("jira_busy") or "")
+            seen["disabled"] = bool(app.button(key="jira-sync-plan").disabled)
+            seen["writes"] += 1
+
+        original_button = st.button
+
+        def wrapped_button(label, *args, **kwargs):
+            result = original_button(label, *args, **kwargs)
+            if kwargs.get("key") == "jira-sync-plan":
+                sys.modules["__main__"]._sync_plan = spy
+            return result
+
+        monkeypatch.setattr(st, "button", wrapped_button)
+        app = _click_key(app, "jira-sync-plan")
+        assert seen["busy"] == "plan"
+        assert seen["disabled"] is True
+        assert seen["writes"] == 1
+        app.run()
+        assert seen["writes"] == 1
     finally:
         _fresh_ledger()
 
@@ -1356,7 +1413,6 @@ def test_a_leftover_jira_busy_flag_does_not_stick_on_the_ticket(monkeypatch):
         _set_jira(monkeypatch, passcode=None)
         app = _click_key(app, "show-me")
         app.session_state["jira_busy"] = "plan"
-        app.session_state["jira_job"] = ""
         app.run()
         assert app.session_state.get("jira_busy") in {"", None}
         app.query_params["ticket"] = "W1-roche"
@@ -1378,7 +1434,6 @@ def test_an_in_flight_jira_run_disables_every_jira_button(monkeypatch):
         _set_jira(monkeypatch, passcode=None)
         app = _click_key(app, "show-me")
         app.session_state["jira_busy"] = "plan"
-        app.session_state["jira_job"] = ""
         app.run()
         jira_buttons = [button for button in app.button if str(button.key or "").startswith("jira-")]
         assert len(jira_buttons) >= 2

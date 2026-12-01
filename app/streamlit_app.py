@@ -767,6 +767,11 @@ def _open_ticket_count() -> int:
 def _never_filed_resolve_notice() -> str:
     """Resolve cannot create. A daily cap with no filed tickets is a close of zero."""
     count = _open_ticket_count()
+    if count == 0:
+        return (
+            f"{NOTHING_SENT} These tickets were never filed in Jira today "
+            "because the daily limit was reached, so there is nothing to close."
+        )
     noun = "ticket" if count == 1 else "tickets"
     verb = "is" if count == 1 else "are"
     return (
@@ -1105,20 +1110,24 @@ def _finish_jira(
     _remember_notice(summary, source, links, scope="list")
 
 
-def _jira_click(label: str, key: str, job: str) -> bool:
-    """Run this Jira job in the click that pressed the button.
+def _arm_jira(job: str) -> None:
+    if not st.session_state.get("jira_running"):
+        st.session_state.jira_busy = job
+        st.session_state.jira_running = job
 
-    The notice is drawn later in the same run. ``jira_running`` refuses a second
-    start if this run is already sending. A leftover ``jira_busy`` flag keeps the
-    button disabled until the page finishes a run.
+
+def _jira_click(label: str, key: str, job: str) -> bool:
+    """Arm this Jira job on the click, then run it with every Jira button disabled.
+
+    Streamlit runs ``on_click`` before the next script, so this run draws the
+    buttons disabled and then does the work. ``st.rerun`` after the job paints
+    the notice. ``jira_running`` refuses a second start if a send is already
+    in flight.
     """
     busy = str(st.session_state.get("jira_busy") or "")
-    clicked = st.button(label, key=key, disabled=bool(busy))
-    if not clicked or busy or st.session_state.get("jira_running"):
-        return False
-    st.session_state.jira_busy = job
-    st.session_state.jira_running = job
-    return True
+    st.button(label, key=key, disabled=bool(busy), on_click=_arm_jira, args=(job,))
+    running = str(st.session_state.get("jira_running") or "")
+    return bool(busy) and busy == job and running == job
 
 
 def _end_jira_job() -> None:
@@ -2686,11 +2695,9 @@ def main() -> None:
         else:
             _render_guided(rows, rules_only)
     finally:
-        # A run that armed no follow-up job must not leave the Jira buttons stuck.
-        # st.rerun() and a render error both land here.
-        if not st.session_state.get("jira_job"):
-            st.session_state.jira_busy = ""
-            st.session_state.jira_running = ""
+        # A finished or aborted run must not leave the buttons stuck.
+        st.session_state.jira_busy = ""
+        st.session_state.jira_running = ""
         # Lazy imports during the page run have to be stamped too, or the next
         # rerun treats them as leftovers from the previous release and reloads.
         note_imports()
