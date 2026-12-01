@@ -312,7 +312,12 @@ def test_every_case_week_and_step_renders(monkeypatch):
                 assert "T12" not in visible
                 assert "Download the charter" not in visible
             else:
-                assert "Hold. Lab tests passed, but complaints in the field did not fall" in visible
+                under = "gets under 1%" in visible and "stays over 1%" not in visible
+                if under:
+                    assert "The projected invalid share is under 1%" in visible
+                    assert "Hold. Lab tests passed, but complaints in the field did not fall" not in visible
+                else:
+                    assert "Hold. Lab tests passed, but complaints in the field did not fall" in visible
                 assert "Synthetic rates" not in visible
                 assert "The longest chain is" in visible
                 assert "Download the charter" in visible
@@ -575,7 +580,7 @@ def test_owner_passcode_unlocks_file_all_and_a_second_click_posts_nothing(monkey
     app = _click_key(app, "jira-file-all")
     assert not app.exception, app.exception
     assert len(site.posts("/rest/api/3/issue")) == before
-    assert "Already in Jira" in str(app.session_state.get("jira_notice") or "")
+    assert "already in Jira" in str(app.session_state.get("jira_notice") or "")
 
 
 def test_a_rerun_does_not_read_jira_status(monkeypatch):
@@ -691,7 +696,7 @@ def test_sync_plan_banner_names_a_key_and_clears_on_the_next_week(monkeypatch):
     from app.streamlit_app import _progress_label
     from invalid_agent.ui.chrome import INK, accent_css
 
-    assert _progress_label(3, 10) == "Sending to Jira (3 of 10)..."
+    assert _progress_label(3, 10) == "Sending to Jira..."
     css = accent_css()
     assert "font-size: 1rem" in css
     assert INK in css
@@ -716,13 +721,13 @@ def test_sync_plan_banner_names_a_key_and_clears_on_the_next_week(monkeypatch):
         app.run()
         app = _click_key(app, "jira-sync-plan")
         banner = _success_text(app)
-        assert "Created" in banner or "Updated" in banner or "Already in Jira" in banner
+        assert "Created" in banner or "Updated" in banner or "already in Jira" in banner
         links = app.session_state.get("jira_notice_links") or []
         assert any(str(key).startswith("INV-") for key, _url in links)
         app = _click_key(app, "jira-sync-plan")
         again = _success_text(app)
         assert again.strip()
-        assert "Already in Jira" in again or "Created" in again or "Updated" in again
+        assert "already in Jira" in again or "Created" in again or "Updated" in again
         button = next(item for item in app.button if item.key == "jira-sync-plan")
         assert button.disabled is False
         assert app.session_state["jira_notice_week"] == 1
@@ -846,7 +851,7 @@ def test_notice_counts_match_the_keys_and_a_full_day_is_a_plain_sentence():
             {"ok": True, "action": "skipped", "key": "INV-3", "url": "https://example/INV-3"},
         ]
     )
-    assert "Already in Jira 3" in text
+    assert "3 already in Jira." in text
     assert [key for key, _url in links] == ["INV-1", "INV-2", "INV-3"]
     paused, empty = _notice_from_results(
         [{"ok": False, "action": "rate-limited", "scope": "daily-writes", "key": "", "limit": 600}]
@@ -857,7 +862,19 @@ def test_notice_counts_match_the_keys_and_a_full_day_is_a_plain_sentence():
     one, _links = _notice_from_results(
         [{"ok": True, "action": "transitioned", "to": "Done", "key": "INV-55", "url": "https://example/INV-55"}]
     )
-    assert one.startswith("Closed 1 ticket: INV-55")
+    assert one.startswith("Closed 1 ticket: INV-55.")
+    moved, _links = _notice_from_results(
+        [{"ok": True, "action": "transitioned", "to": "Done", "key": "INV-9", "url": ""}],
+        ["This Jira site has no sprint, so the chart stays on the plan."],
+        purpose="plan",
+    )
+    assert moved.startswith("Moved 1 ticket to Done: INV-9.")
+    assert ". This Jira site has no sprint" in moved
+    capped, _links = _notice_from_results(
+        [{"ok": False, "action": "rate-limited", "scope": "session-writes", "key": "", "limit": 120}]
+    )
+    assert capped.startswith("Nothing was sent to Jira.")
+    assert "used its Jira writes" not in capped
     two, _links = _notice_from_results(
         [
             {"ok": True, "action": "transitioned", "to": "Done", "key": "INV-92", "url": ""},

@@ -603,3 +603,91 @@ def test_a_done_transition_retries_after_the_in_progress_hop(monkeypatch):
     assert moved.get("action") == "transitioned"
     assert moved.get("to") == "Done"
     assert site._by_key("INV-80")["status"] == "Done"
+
+
+def test_resolve_closes_this_sessions_keys_and_leaves_a_foreign_key(monkeypatch):
+    site = MemorySite()
+    board = _visitor_board(monkeypatch, site, session_id="walk4")
+    label = session_label(board.session_id)
+    _plant(site, "INV-112", ["inv-visitor", "inv-session-older", "inv-ticket-plan-T1-openfda_jje"])
+    _plant(site, "INV-122", ["inv-visitor"])
+    _plant(site, "INV-127", ["inv-visitor", label])
+    _plant(site, "INV-128", ["inv-visitor", label])
+    _plant(site, "INV-129", ["inv-visitor", label])
+    real_search = board.search
+
+    def search(jql):
+        rows = real_search(jql)
+        rows.append({"key": "INV-112", "fields": {}})
+        rows.append({"key": "INV-122", "fields": {"labels": ["inv-visitor"]}})
+        return rows
+
+    board.search = search
+    real_transition = board.transition
+
+    def transition(key, status):
+        if key == "INV-129":
+            return {"ok": False, "action": "error", "key": key, "error": "down"}
+        return real_transition(key, status)
+
+    board.transition = transition
+    closed = board.close_session_issues(also_keys=["INV-127", "INV-128", "INV-129", "INV-112"])
+    done = {row["key"] for row in closed if row.get("action") == "transitioned"}
+    still = {row["key"] for row in closed if row.get("action") == "still-open"}
+    assert done == {"INV-127", "INV-128"}
+    assert still == {"INV-129"}
+    assert site._by_key("INV-112")["status"] == "To Do"
+    assert site._by_key("INV-122")["status"] == "To Do"
+    assert site._by_key("INV-127")["status"] == "Done"
+    assert site._by_key("INV-128")["status"] == "Done"
+    assert site._by_key("INV-129")["status"] == "To Do"
+
+
+def test_plan_sync_does_not_close_an_open_plan_item(monkeypatch):
+    from app.streamlit_app import _notice_from_results
+
+    site = MemorySite()
+    board = _visitor_board(monkeypatch, site, session_id="planopen")
+    plan = build_plan(ROOT, TOP, 2)
+    notes = week_notes(plan, build_risks(TOP, 2), 2)
+    results = sync_plan(
+        board,
+        case_id="bad_lot",
+        tasks=list(plan["tasks"]),
+        week=2,
+        review=notes["review"],
+        retro=notes["retro"],
+        creates_used=0,
+    )
+    by_task = {}
+    for result in results:
+        ticket_id = str(result.get("ticket_id") or "")
+        if ticket_id.startswith("plan-") and ticket_id.count("-") == 1 and result.get("key"):
+            by_task[ticket_id.removeprefix("plan-")] = result
+    for task in plan["tasks"]:
+        filed = by_task[task["id"]]
+        status = site._by_key(filed["key"])["status"]
+        if task["status"] == "Done":
+            assert status == "Done"
+        else:
+            assert status != "Done"
+    notice, _links = _notice_from_results(results, ["This Jira site has no sprint, so the chart stays on the plan."], purpose="plan")
+    assert notice.startswith("Moved ")
+    assert "Closed " not in notice
+    assert ". This Jira site has no sprint" in notice
+
+
+def test_a_prior_session_ticket_is_not_reused(monkeypatch):
+    site = MemorySite()
+    older = _visitor_board(monkeypatch, site, session_id="older1")
+    filed = older.file_ticket(ticket_id="plan-T1", case_id="bad_lot", summary="T1", description="d", creates_used=0)
+    assert filed["action"] == "created"
+    newer = _visitor_board(monkeypatch, site, session_id="newer2")
+    again = newer.file_ticket(ticket_id="plan-T1", case_id="bad_lot", summary="T1", description="d", creates_used=0)
+    assert again["action"] == "created"
+    assert again["key"] != filed["key"]
+    closed = newer.close_session_issues()
+    closed_keys = {row["key"] for row in closed}
+    assert filed["key"] not in closed_keys
+    assert site._by_key(filed["key"])["status"] != "Done"
+    assert site._by_key(again["key"])["status"] == "Done"

@@ -26,7 +26,9 @@ _PARETO_RUBRIC = (
     "Write the reply in your own words, then one JSON object on its own line: "
     '{"meets_goal": false, "reason": "short", "companies": []}. '
     "Do not write YEP, CLOSE, NOT QUITE, GOOD QUESTION, Remember, or Jira. "
-    "Do not praise the user. Do not invent a percent or a count."
+    "Do not praise the user. Do not invent a percent or a count. "
+    "Lead with the computed numbers in one plain sentence. "
+    "Do not say the document fails to state something. Do not repeat a gloss."
 )
 _RESPONSE_RUBRIC = (
     "You answer from the table only. Python already computed every issue. "
@@ -36,7 +38,9 @@ _RESPONSE_RUBRIC = (
     "Write the reply in your own words, then one JSON object on its own line: "
     '{"meets_goal": false, "reason": "short", "companies": []}. '
     "Do not write YEP, CLOSE, NOT QUITE, GOOD QUESTION, Remember, or Jira. "
-    "Do not praise the user. Do not invent a percent or a count."
+    "Do not praise the user. Do not invent a percent or a count. "
+    "Lead with the computed numbers in one plain sentence. "
+    "Do not say the document fails to state something. Do not repeat a gloss."
 )
 _CLOSE_RUBRIC = (
     "You answer from the table only. Python already computed every close-out. "
@@ -46,7 +50,9 @@ _CLOSE_RUBRIC = (
     "Write the reply in your own words, then one JSON object on its own line: "
     '{"meets_goal": false, "reason": "short", "companies": []}. '
     "Do not write YEP, CLOSE, NOT QUITE, GOOD QUESTION, Remember, or Jira. "
-    "Do not praise the user. Do not invent a percent or a count."
+    "Do not praise the user. Do not invent a percent or a count. "
+    "Lead with the computed numbers in one plain sentence. "
+    "Do not say the document fails to state something. Do not repeat a gloss."
 )
 _CLAIM = re.compile(
     r">\s*1\b|\btoo\b(?!\s+few)|\b(?:under|below|over|above|exceeds?|flagged|also)\b|\b(?:more|greater) than\b",
@@ -150,7 +156,9 @@ def chip_reply(message: str, facts: dict[str, Any], step_id: str) -> str | None:
 
         return total_answer(facts)
     if "which companies are over 1" in cleaned:
-        return _flagged_sentence(facts)
+        from invalid_agent.ui.explore import threshold_sentence
+
+        return threshold_sentence(facts)
     if "too few" in cleaned:
         return _small_company_sentence(facts)
     issue = _named_issue(cleaned, facts)
@@ -187,6 +195,43 @@ def chip_reply(message: str, facts: dict[str, Any], step_id: str) -> str | None:
     return sentence or "The table did not load."
 
 
+def _open_question(message: str, facts: dict[str, Any], step_id: str) -> str | None:
+    """A free-text question about one company's causes, answered from the table."""
+    raw = str(message or "").strip()
+    cleaned = " ".join(raw.casefold().split()).rstrip("?.")
+    if "?" not in raw and not re.match(r"^(which|what|how|does|name|is|are)\b", cleaned):
+        return None
+    if step_id != "pareto":
+        return None
+    bundle = _named_bundle(cleaned, facts)
+    if not bundle:
+        return None
+    if "biggest" in cleaned or "invalid category" in cleaned:
+        rows = list(bundle.get("pareto") or [])
+        if not rows:
+            return None
+        top = rows[0]
+        code = str(top.get("code") or "")
+        return (
+            f"The biggest invalid category for {bundle['name']} is "
+            f"{code_gloss(code)}, {int(top.get('count') or 0)} reports."
+        )
+    if "cause" in cleaned or "under 1" in cleaned:
+        parts = [code_gloss(str(cause["code"])) for cause in bundle.get("causes") or [] if cause.get("code")]
+        if parts:
+            return f"{bundle['name']} needs {' and '.join(parts)} to get under 1%."
+    return None
+
+
+def _drop_hedges(text: str) -> str:
+    kept = []
+    for sentence in re.split(r"(?<=[.!?])\s+", str(text or "").strip()):
+        if re.search(r"does not explicitly|not explicitly state|the document does not", sentence, re.I):
+            continue
+        kept.append(sentence)
+    return " ".join(kept).strip()
+
+
 def judge_week(message: str, view: dict[str, Any], client: Any | None, step_id: str) -> WeekVerdict:
     facts = view.get("explore") or {}
     if step_id not in {"pareto", "responses", "closeout"}:
@@ -194,6 +239,9 @@ def judge_week(message: str, view: dict[str, Any], client: Any | None, step_id: 
     canned = chip_reply(message, facts, step_id)
     if canned:
         return WeekVerdict(canned, False, "chip", ())
+    direct = _open_question(message, facts, step_id)
+    if direct:
+        return WeekVerdict(direct, False, "question", ())
     if client is None:
         return _python(message, facts, step_id, "no model")
     raw = _complete(client, message, facts, step_id)
@@ -491,7 +539,8 @@ def _guard(
     if not _numbers_ok(prose, facts):
         return WeekVerdict(python_sentence(message, facts, step_id), False, "invented number", ())
     if not meets:
-        return WeekVerdict(prose, False, reason, ())
+        plain = _drop_hedges(prose) or python_sentence(message, facts, step_id)
+        return WeekVerdict(plain, False, reason, ())
     rows = _rows(facts)
     stamped = _stamp(message, _known_codes(facts))
     runs = _runs(stamped, rows)

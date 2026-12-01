@@ -241,11 +241,18 @@ def counts_did_not_load() -> str:
     return "The week's counts did not load."
 
 
+def _spoken_noun(facts: dict[str, Any]) -> str:
+    noun = str(facts.get("noun") or "complaints")
+    if noun in {"report", "reports", "complaint", "complaints"}:
+        return "complaints"
+    return noun
+
+
 def total_answer(facts: dict[str, Any]) -> str:
     week = int(facts["week"])
-    total = int(facts["total"])
-    invalid = int(facts["invalid_total"])
-    noun = str(facts.get("noun") or "reports")
+    total = f"{int(facts['total']):,}"
+    invalid = f"{int(facts['invalid_total']):,}"
+    noun = _spoken_noun(facts)
     share = format_percent(float(facts.get("invalid_share") or 0.0))
     if facts.get("whole"):
         return f"This file has {total} {noun}. {invalid} of them are an invalid type ({share})."

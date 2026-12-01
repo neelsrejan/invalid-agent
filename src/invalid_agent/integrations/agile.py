@@ -76,8 +76,15 @@ def sync_plan(
         noted["ticket_id"] = ticket_id
         results.append(noted)
         status_name = str(task.get("status") or "")
-        if status_name in {"Done", "In Progress"}:
-            moved = _transition(board, key, status_name)
+        # Only a task the plan already marks Done moves to Done. An open
+        # plan item stays open.
+        if status_name == "Done":
+            moved = _transition(board, key, "Done")
+        elif status_name == "In Progress":
+            moved = _transition(board, key, "In Progress")
+        else:
+            moved = None
+        if moved is not None:
             moved["ticket_id"] = ticket_id
             results.append(moved)
     if not keys:

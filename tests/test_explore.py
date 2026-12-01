@@ -211,6 +211,6 @@ def test_category_and_count_wordings_get_real_numbers_not_the_menu():
             assert "can't answer" not in reply["text"], text
         reply, unlocked = _talk(view, "How many invalids so far?", step)
         assert not unlocked
-        assert str(facts["invalid_total"]) in reply["text"]
-        assert str(facts["total"]) in reply["text"]
+        assert f"{int(facts['invalid_total']):,}" in reply["text"]
+        assert f"{int(facts['total']):,}" in reply["text"]
         assert "can't answer" not in reply["text"]

@@ -206,7 +206,7 @@ def test_unrecognized_question_stays_on_the_table_and_skips_the_menu():
     assert sentence == "Roche, Abbott Labs, and Siemens are over 1%."
     assert "I can look up" not in sentence
     counted = python_sentence("how many complaints are in the dataset", facts)
-    assert counted.startswith("This file has 4221")
+    assert counted.startswith("This file has 4,221 complaints")
     flagged = python_sentence("which companies are over 1%", facts)
     assert flagged.startswith("Over 1% with enough reports: Roche")
     assert "The Binding Site" in flagged
@@ -309,7 +309,7 @@ def test_missing_model_answers_from_python_and_does_not_unlock(monkeypatch):
         assert banned not in reply["text"]
     counted = _talk("how many complaints are in the dataset")
     assert counted["confirmed"] is False
-    assert "4221" in counted["text"]
+    assert "4,221" in counted["text"]
     assert "I can look up" not in counted["text"]
     down = _talk("which companies are over 1%", _Down())
     assert down["confirmed"] is False

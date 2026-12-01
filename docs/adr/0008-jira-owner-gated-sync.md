@@ -15,7 +15,7 @@ The guided page files manufacturer-complaint tickets and syncs the investigation
 ## Consequences
 
 - Visitors with the three secrets can file. Their tickets are cleared weekly. Owner tickets are not.
-- Status is read after a sync or when someone clicks Refresh. A rerun with no click does not GET status.
+- A plan sync stores the status from the transition. Status is read from Jira when someone clicks Refresh. A rerun with no click does not GET status. A visitor close reads labels first and moves only issues that carry `inv-visitor` and that session's label.
 - Whether project INV already has an active sprint, and whether Story Points is on the screen, is still unknown. A missing field falls back to the issue property `inv-points` and the label `points-N`.
 
 ## Alternatives
