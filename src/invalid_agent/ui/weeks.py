@@ -14,7 +14,7 @@ _CODE = re.compile(r"\binv-[a-z]+\b", re.I)
 _PCT = re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|percent)", re.I)
 _N_OF_M = re.compile(r"(\d[\d,]*)\s*(?:of|/|out of)\s*(\d[\d,]*)", re.I)
 _NOT = re.compile(r"n't|\b(?:not|no|neither)\b|(?<!inv-)\bnor\b", re.I)
-_COMPLETE_TIMEOUT = 30.0
+_COMPLETE_TIMEOUT = 15.0
 
 _PARETO_RUBRIC = (
     "You answer from the table only. Python already computed every count. "

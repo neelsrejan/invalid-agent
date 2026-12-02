@@ -10,7 +10,7 @@ The public demo has to run without a paid host and without Ollama, because Commu
 
 ## Decision
 
-The page is `app/streamlit_app.py` on Streamlit Community Cloud. The configured narrator is Groq's free tier. `DEFAULT_GROQ_MODEL` in `src/invalid_agent/config.py` is `qwen/qwen3.8-27b`. `llama-3.1-8b-instant` is rewritten to that id before the request. The week judges use the same model. A timeout, an empty body, a 429, or a 5xx is tried once more. The failure note is the exception class or the HTTP status. Local `ollama` stays available through `LLM_MODEL`. `deterministic` is the default and the CI path. It fills a template and does not open a socket. The public MAUDE table is still the Neon read path from ADR 0001. This demo does not add a paid database or a paid model.
+The page is `app/streamlit_app.py` on Streamlit Community Cloud. The configured narrator is Groq's free tier. `DEFAULT_GROQ_MODEL` in `src/invalid_agent/config.py` is `qwen/qwen3.8-27b`. `llama-3.1-8b-instant` is rewritten to that id before the request. The week judges use the same model. A week judge times out after 15 seconds. An empty body, a 429, or a 5xx is tried once more. A timeout is not tried again. The failure note is the exception class or the HTTP status. Local `ollama` stays available through `LLM_MODEL`. `deterministic` is the default and the CI path. It fills a template and does not open a socket. The public MAUDE table is still the Neon read path from ADR 0001. This demo does not add a paid database or a paid model.
 
 ## Consequences
 

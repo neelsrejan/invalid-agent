@@ -205,7 +205,7 @@ def _effort(client: Any) -> str:
     return "none"
 
 
-_COMPLETE_TIMEOUT = 30.0
+_COMPLETE_TIMEOUT = 15.0
 _SKIP_TOKEN = frozenset({"the", "labs", "lab", "inc", "ltd", "corp", "corporation", "company"})
 _SPLIT = re.compile(r"[,.;!?]|\b(?:and|but)\b", re.I)
 _NEGATED = re.compile(r"n't|\b(?:under|below|not|no|neither|nor|less than|fine|ok|okay)\b", re.I)

@@ -163,7 +163,7 @@ def test_a_missing_model_fails_once_and_a_timeout_names_the_class(monkeypatch):
     monkeypatch.setattr(httpx, "post", time_out)
     with pytest.raises(RuntimeError, match="^TimeoutException$"):
         client.complete(system="s", user="u")
-    assert posts["n"] == 2
+    assert posts["n"] == 1
     assert "timed out" not in client.last_failure
     assert "test-key" not in client.last_failure
 

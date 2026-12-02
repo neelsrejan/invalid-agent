@@ -124,8 +124,9 @@ class GroqLLM:
     """Hosted free-tier narrator. The key stays in the Authorization header.
 
     Calls are spaced by two seconds across the process, so concurrent
-    Streamlit sessions share one clock. A timeout, an empty body, a 429,
-    or a 5xx is tried once more. A 413 is not tried again. A 413 or a 429
+    Streamlit sessions share one clock. An empty body, a 429, or a 5xx
+    is tried once more. A timeout is not tried again, and a 413 is not
+    tried again. A 413 or a 429
     is reported as busy. Any other error names the exception class or the
     HTTP status and does not include the response body or the key.
     reasoning_effort is none and the completion budget is 500 tokens.
@@ -265,8 +266,8 @@ class GroqLLM:
                     timeout=timeout,
                 )
             except httpx.TimeoutException:
-                last_reason = "TimeoutException"
-                continue
+                self.last_failure = "TimeoutException"
+                raise GroqCallError("TimeoutException") from None
             code = int(getattr(response, "status_code", 0) or 0)
             if code == 413:
                 self.last_failure = "busy"

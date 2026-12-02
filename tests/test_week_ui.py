@@ -1328,6 +1328,53 @@ def test_a_typed_answer_that_does_not_match_stays_hidden(monkeypatch):
         _fresh_ledger()
 
 
+def test_a_matching_typed_answer_that_names_the_chart_still_reveals(monkeypatch):
+    from invalid_agent.llm import GroqLLM
+    from test_jira_board import MemorySite
+
+    messages = {
+        1: "From the Pareto, Roche, Abbott Labs, and Siemens are over 1%.",
+        2: (
+            "From the Pareto, Roche needs INV-MECH and INV-NOR, Abbott Labs needs INV-MECH, "
+            "and Siemens needs INV-MECH and INV-USR."
+        ),
+        3: (
+            "On the fishbone, Roche INV-MECH is Machine, Roche INV-NOR is Material, "
+            "Abbott Labs INV-MECH is Machine, Siemens INV-MECH is Machine, "
+            "and Siemens INV-USR is Man."
+        ),
+        4: "On the timeline, Roche, Abbott and Siemens get under 1% after the corrective action.",
+    }
+
+    def complete(self, *args, **kwargs):
+        return (
+            "The counts support the names you gave.\n"
+            '{"meets_goal": true, "reason": "named", "companies": ["Roche", "Abbott Labs", "Siemens"]}'
+        )
+
+    _fresh_ledger()
+    try:
+        monkeypatch.setattr(GroqLLM, "complete", complete)
+        _set_jira(monkeypatch, passcode=None)
+        _patch_jira_transport(monkeypatch, MemorySite())
+        _scenario, _frame, app = _boot(monkeypatch)
+        _set_jira(monkeypatch, passcode=None)
+        monkeypatch.setenv("LLM_BACKEND", "groq")
+        monkeypatch.setenv("GROQ_API_KEY", "not-a-real-key")
+        app.session_state["unlocked_week"] = 4
+        for week, text in messages.items():
+            app.session_state["story_week"] = week
+            app.session_state["done_parts"] = []
+            app.session_state["shown_parts"] = []
+            app.run()
+            app = _tell(app, text)
+            _week_is_open(app, week)
+            nxt = next(button for button in app.button if button.key == "next")
+            assert nxt.disabled is False
+    finally:
+        _fresh_ledger()
+
+
 def test_a_matching_typed_answer_reveals_weeks_two_through_four(monkeypatch):
     from invalid_agent.llm import GroqLLM
     from test_jira_board import MemorySite
@@ -1871,6 +1918,45 @@ def test_finish_reports_a_delete_failure_without_the_token(monkeypatch):
         assert tickets
         assert all(str(item.get("status") or "") != "done" for item in tickets)
         assert "still in the app" in _visible(app)
+    finally:
+        _fresh_ledger()
+
+
+def test_finish_reports_a_missing_permission_and_does_not_pretend_it_removed_them(monkeypatch):
+    from test_jira_board import MemorySite
+
+    _fresh_ledger()
+    try:
+        site = MemorySite()
+        site._n = 200
+        _set_jira(monkeypatch, passcode=None)
+        _patch_jira_transport(monkeypatch, site)
+        _scenario, _frame, app = _boot(monkeypatch)
+        _set_jira(monkeypatch, passcode=None)
+        app = _click_key(app, "show-me")
+        app = _click_key(app, "jira-file-all")
+        created = {issue["key"] for issue in site.issues}
+        assert created
+        site.delete_error = "You are missing permission to delete this issue"
+        app.session_state["unlocked_week"] = 4
+        app.session_state["story_week"] = 4
+        app.run()
+        app = _click_key(app, "show-me")
+        app = _click_key(app, "next")
+        notice = str(app.session_state.get("jira_notice") or "")
+        assert "could not be deleted" in notice
+        assert "Nothing new was removed." not in notice
+        assert created <= {issue["key"] for issue in site.issues}
+        kept = {str(row.get("key") or "") for row in app.session_state.get("jira_activity") or []}
+        assert created <= kept
+        app.session_state["finished"] = False
+        app.session_state["done_parts"] = ["4:closeout"]
+        app.run()
+        app = _click_key(app, "next")
+        again = str(app.session_state.get("jira_notice") or "")
+        assert again != "Nothing new was removed."
+        assert "could not be deleted" in again
+        assert created <= {issue["key"] for issue in site.issues}
     finally:
         _fresh_ledger()
 

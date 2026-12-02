@@ -142,7 +142,7 @@ def test_neel_sentence_and_paraphrases_unlock_from_recorded_model_output():
         call = client.calls[0]
         assert call["temperature"] == 0
         assert call["reasoning_effort"] == "none"
-        assert call["timeout"] == 30
+        assert call["timeout"] == 15
         assert text in call["user"]
         assert "81" in call["user"] and "2249" in call["user"]
         assert "13" in call["user"] and "485" in call["user"]
@@ -320,7 +320,7 @@ def test_missing_model_answers_from_python_and_does_not_unlock(monkeypatch):
     assert missed["confirmed"] is False
     assert "Roche, Abbott Labs, and Siemens are over 1%." in missed["text"]
     assert fallback_calls
-    assert fallback_calls[0]["timeout"] == 30
+    assert fallback_calls[0]["timeout"] == 15
 
 
 @pytest.mark.skipif(not os.environ.get("GROQ_API_KEY"), reason="set GROQ_API_KEY to run the live week 1 check")

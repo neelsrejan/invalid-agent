@@ -91,6 +91,10 @@ class MemorySite:
             key = self._key(path)
             if getattr(self, "deny_delete", False):
                 raise RuntimeError("403 delete")
+            if getattr(self, "delete_error", ""):
+                raise RuntimeError(str(self.delete_error))
+            if not any(issue["key"] == key for issue in self.issues):
+                self._missing(key)
             self.issues = [issue for issue in self.issues if issue["key"] != key]
             return {}
         if method == "GET" and path.startswith("/rest/api/3/issue/"):
@@ -119,11 +123,16 @@ class MemorySite:
         parts = path.split("/")
         return parts[5].split("?")[0]
 
+    def _missing(self, key: str) -> None:
+        err = RuntimeError(f"404 Not Found: {key}")
+        err.response = type("Response", (), {"status_code": 404})()
+        raise err
+
     def _by_key(self, key: str) -> dict:
         for issue in self.issues:
             if issue["key"] == key:
                 return issue
-        raise AssertionError(f"missing {key}")
+        self._missing(key)
 
     def _create(self, fields: dict) -> dict:
         self._n += 1
@@ -561,6 +570,19 @@ def test_link_error_is_returned_and_does_not_raise(monkeypatch):
     assert result["ok"] is False
     assert result["error"] == "RuntimeError"
     assert "super-secret-token" not in (result.get("detail") or "")
+
+
+def test_a_real_404_is_gone_and_a_permission_error_is_not():
+    from invalid_agent.integrations.jira import _exception_is_gone
+
+    missing = RuntimeError("nope")
+    missing.response = type("Response", (), {"status_code": 404})()
+    assert _exception_is_gone(missing) is True
+    assert _exception_is_gone(RuntimeError("HTTP 404 Not Found")) is True
+    assert _exception_is_gone(KeyError("fields")) is True
+    assert _exception_is_gone(RuntimeError("You are missing permission to delete this issue")) is False
+    assert _exception_is_gone(RuntimeError("required field is missing from the request")) is False
+    assert _exception_is_gone(RuntimeError("403 delete")) is False
 
 
 def test_delete_issue_refuses_inv_1_through_39(monkeypatch):

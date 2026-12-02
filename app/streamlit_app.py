@@ -1080,15 +1080,10 @@ def _delete_run_issues() -> str:
         for key in ordered:
             result = board.delete_issue(key)
             action = str(result.get("action") or "")
-            error = str(result.get("error") or "")
-            detail = str(result.get("detail") or "")
-            lowered = f"{error} {detail}".casefold()
             if result.get("ok") and action == "deleted":
                 deleted += 1
                 removed_keys.append(key)
             elif result.get("ok") and action == "already":
-                removed_keys.append(key)
-            elif any(mark in lowered for mark in ("404", "not found", "keyerror", "missing ")):
                 removed_keys.append(key)
             else:
                 failed += 1

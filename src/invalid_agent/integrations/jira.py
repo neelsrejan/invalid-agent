@@ -238,9 +238,13 @@ def _forget_epic(key: str) -> None:
 
 
 def _exception_is_gone(exc: Exception) -> bool:
-    """A delete that finds nothing left is success, not a failure."""
-    text = f"{type(exc).__name__}: {exc}".casefold()
-    return any(mark in text for mark in ("404", "not found", "keyerror", "missing "))
+    """A read that finds nothing left is success, not a failure."""
+    if isinstance(exc, KeyError):
+        return True
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if status == 404:
+        return True
+    return bool(re.search(r"\b404\b", f"{type(exc).__name__}: {exc}"))
 
 
 def review_marker(ticket_id: str, step: str) -> str:
@@ -556,7 +560,7 @@ class TicketBoard:
         except WriteCapReached as cap:
             return cap.result
         except Exception as exc:
-            if _exception_is_gone(exc):
+            if self._issue_is_gone(key):
                 self._issue_cache.pop(key, None)
                 return self._ok("already", key, creates=0)
             return self._failure(exc, key=key)

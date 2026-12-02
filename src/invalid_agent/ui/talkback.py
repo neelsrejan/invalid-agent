@@ -269,21 +269,11 @@ def _respond_audit(
     _flag_key: str,
 ) -> dict[str, Any]:
     from invalid_agent.ui.audit import show_me_fact
-    from invalid_agent.ui.chart_talk import answer_chart
+    from invalid_agent.ui.chart_talk import answer_chart, is_chart_question
 
     chart = answer_chart(text, view)
-    if chart:
-        return {
-            "kind": "question",
-            "confirmed": False,
-            "text": chart,
-            "bullet": None,
-            "signature": "",
-            "log_kind": "",
-            "log_key": "",
-            "log_text": "",
-            "user_text": raw.strip(),
-        }
+    if chart and is_chart_question(raw or text):
+        return _chart_reply(chart, raw)
     if step_id == "eda":
         from invalid_agent.ui.week1 import judge_week1
 
@@ -294,15 +284,43 @@ def _respond_audit(
         verdict = judge_week(text, view, client, step_id)
     finding, _sentence = show_me_fact(view, step_id)
     confirmed = bool(verdict.meets_goal)
+    if confirmed:
+        return {
+            "kind": "correct",
+            "confirmed": True,
+            "text": verdict.text,
+            "bullet": verdict.text,
+            "signature": finding,
+            "log_kind": "insight",
+            "log_key": "Insight",
+            "log_text": verdict.text,
+            "user_text": raw.strip(),
+        }
+    if chart:
+        return _chart_reply(chart, raw)
     return {
-        "kind": "correct" if confirmed else "question",
-        "confirmed": confirmed,
+        "kind": "question",
+        "confirmed": False,
         "text": verdict.text,
-        "bullet": verdict.text if confirmed else None,
-        "signature": finding if confirmed else "",
-        "log_kind": "insight" if confirmed else "",
-        "log_key": "Insight" if confirmed else "",
-        "log_text": verdict.text if confirmed else "",
+        "bullet": None,
+        "signature": "",
+        "log_kind": "",
+        "log_key": "",
+        "log_text": "",
+        "user_text": raw.strip(),
+    }
+
+
+def _chart_reply(chart: str, raw: str) -> dict[str, Any]:
+    return {
+        "kind": "question",
+        "confirmed": False,
+        "text": chart,
+        "bullet": None,
+        "signature": "",
+        "log_kind": "",
+        "log_key": "",
+        "log_text": "",
         "user_text": raw.strip(),
     }
 

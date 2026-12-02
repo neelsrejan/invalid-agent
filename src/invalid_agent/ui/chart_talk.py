@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+
 def answer_chart(message: str, view: dict[str, Any]) -> str | None:
     text = " ".join(str(message or "").casefold().split())
     if not text:
@@ -26,6 +27,21 @@ def answer_chart(message: str, view: dict[str, Any]) -> str | None:
     if "how long" in text:
         return _duration_answer(view)
     return None
+
+
+_QUESTION_STARTS = frozenset(
+    {"what", "which", "how", "where", "does", "do", "is", "are", "show", "explain", "who", "when", "why"}
+)
+
+
+def is_chart_question(message: str) -> bool:
+    """True when the message is asking about a chart, not stating this week's finding."""
+    cleaned = " ".join(str(message or "").casefold().split())
+    if not cleaned:
+        return False
+    if cleaned.endswith("?"):
+        return True
+    return cleaned.split()[0] in _QUESTION_STARTS
 
 
 def _named_chart(text: str) -> str:

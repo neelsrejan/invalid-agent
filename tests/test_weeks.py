@@ -54,7 +54,7 @@ def test_week_two_paraphrases_unlock_and_the_wrong_set_stays_locked():
     assert reply["confirmed"] is True
     assert reply["text"] == prose
     assert client.calls[0]["temperature"] == 0
-    assert client.calls[0]["timeout"] == 30
+    assert client.calls[0]["timeout"] == 15
     assert "INV-MECH" in client.calls[0]["user"]
     either = _talk(
         "pareto",
