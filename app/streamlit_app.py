@@ -375,6 +375,8 @@ def _apply_talk(message: str, view: dict, beat_id: str, week: int, rules_only: b
         )
     if reply.get("confirmed") and signature in accepted_signatures(view, beat_id):
         _mark_done(week, beat_id)
+        if beat_id in AUDIT_WEEKS:
+            _mark_shown(week, beat_id)
     if beat_id in LOOKUP_PARTS or beat_id in AUDIT_WEEKS:
         shown = text
     else:
@@ -402,7 +404,7 @@ def _part_done(week: int, beat_id: str) -> bool:
 
 
 def _mark_shown(week: int, beat_id: str) -> None:
-    """Remember that Show me ran. A typed answer does not set this."""
+    """Remember that this part is open. Show me sets this, and so does a matching typed answer."""
     key = f"{int(week)}:{beat_id}"
     shown = st.session_state.shown_parts
     if key not in shown:

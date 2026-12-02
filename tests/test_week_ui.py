@@ -1201,7 +1201,67 @@ def test_later_weeks_hide_the_finding_and_week_three_tickets_until_show_me(monke
         _fresh_ledger()
 
 
-def test_a_typed_answer_does_not_reveal_the_header_or_the_plan_sync(monkeypatch):
+def _tell(app, text: str):
+    box = next(item for item in app.text_input if str(item.key or "").startswith("talk_text_"))
+    box.set_value(text)
+    tell = next(item for item in app.button if item.label == "Tell the agent")
+    tell.click()
+    app.run()
+    assert not app.exception, app.exception
+    return app
+
+
+def _week_still_hidden(app, week: int) -> None:
+    visible = _visible(app)
+    step = {1: "eda", 2: "pareto", 3: "responses", 4: "closeout"}[week]
+    assert f"{week}:{step}" not in (app.session_state.get("shown_parts") or [])
+    assert "does not state the finding until then." in visible
+    show = next(button for button in app.button if button.key == "show-me")
+    assert not show.disabled
+    if week == 1:
+        assert "That is the week-1 finding" not in visible
+        assert "Invalid by company exceeding 1%" not in visible
+        assert "Action Items" not in visible
+        assert "File in Jira" not in visible
+        assert "File all in Jira" not in visible
+        assert "jira-sync-plan" not in _button_keys(app)
+    elif week == 2:
+        assert "Smallest set that gets under 1%" not in visible
+        assert "over 1%" not in visible
+        assert not any(key.startswith("ticket-draft-") for key in _button_keys(app))
+    elif week == 3:
+        assert not any(key.startswith("ticket-issue-") for key in _button_keys(app))
+        assert "File in Jira" not in visible
+    else:
+        assert "Projected invalid share" not in visible
+
+
+def _week_is_open(app, week: int) -> None:
+    visible = _visible(app)
+    step = {1: "eda", 2: "pareto", 3: "responses", 4: "closeout"}[week]
+    assert f"{week}:{step}" in app.session_state["shown_parts"]
+    assert f"{week}:{step}" in app.session_state["done_parts"]
+    assert "does not state the finding until then." not in visible
+    show = next(button for button in app.button if button.key == "show-me")
+    assert show.disabled
+    if week == 1:
+        assert "That is the week-1 finding" in visible
+        assert "Invalid by company exceeding 1%" in visible
+        assert "Action Items" in visible
+        assert "File in Jira" in visible
+        assert "File all in Jira" in visible
+        assert "jira-sync-plan" in _button_keys(app)
+    elif week == 2:
+        assert "Smallest set that gets under 1%" in visible
+        assert "over 1%" in visible
+        assert any(key.startswith("ticket-draft-") for key in _button_keys(app))
+    elif week == 3:
+        assert any(key.startswith("ticket-issue-") for key in _button_keys(app))
+    else:
+        assert "Projected invalid share" in visible
+
+
+def test_a_matching_typed_answer_reveals_the_finding_and_the_plan_sync(monkeypatch):
     from invalid_agent.llm import GroqLLM
     from test_jira_board import MemorySite
 
@@ -1222,34 +1282,125 @@ def test_a_typed_answer_does_not_reveal_the_header_or_the_plan_sync(monkeypatch)
         monkeypatch.setenv("LLM_BACKEND", "groq")
         monkeypatch.setenv("GROQ_API_KEY", "not-a-real-key")
         app.run()
-        box = next(item for item in app.text_input if str(item.key or "").startswith("talk_text_"))
-        box.set_value("Roche is over 1%. Abbott Labs is over 1%. Siemens is over 1%.")
-        tell = next(item for item in app.button if item.label == "Tell the agent")
-        tell.click()
+        app = _tell(app, "Roche is over 1%. Abbott Labs is over 1%. Siemens is over 1%.")
+        _week_is_open(app, 1)
         app.run()
         assert not app.exception, app.exception
-        visible = _visible(app)
-        assert "1:eda" in app.session_state["done_parts"]
-        assert "1:eda" not in (app.session_state.get("shown_parts") or [])
-        assert "That is the week-1 finding" not in visible
-        assert "Invalid by company exceeding 1%" not in visible
-        assert "Action Items" not in visible
-        assert "File in Jira" not in visible
-        assert "File all in Jira" not in visible
-        assert "does not state the finding until then." in visible
-        assert "Sync the plan to Jira" not in visible
-        assert "jira-sync-plan" not in _button_keys(app)
-        show = next(button for button in app.button if button.key == "show-me")
-        assert not show.disabled
-        app = _click_key(app, "show-me")
-        visible = _visible(app)
-        assert "That is the week-1 finding" in visible
-        assert "Action Items" in visible
-        assert "File in Jira" in visible
-        assert "File all in Jira" in visible
-        assert "jira-sync-plan" in _button_keys(app)
-        show = next(button for button in app.button if button.key == "show-me")
-        assert show.disabled
+        _week_is_open(app, 1)
+        app.session_state["finished"] = True
+        app.session_state["unlocked_week"] = 4
+        app.run()
+        app = _click_key(app, "start-over")
+        assert app.session_state["shown_parts"] == []
+        assert app.session_state["done_parts"] == []
+        _week_still_hidden(app, 1)
+    finally:
+        _fresh_ledger()
+
+
+def test_a_typed_answer_that_does_not_match_stays_hidden(monkeypatch):
+    from invalid_agent.llm import GroqLLM
+    from test_jira_board import MemorySite
+
+    replies = [
+        'The names are not the flagged set.\n{"meets_goal": false, "reason": "no", "companies": []}',
+        (
+            "The counts support the names you gave.\n"
+            '{"meets_goal": true, "reason": "named", "companies": ["Roche", "Abbott Labs", "Siemens"]}'
+        ),
+        (
+            "The counts support the names you gave.\n"
+            '{"meets_goal": true, "reason": "named", "companies": ["Roche", "Abbott Labs", "Siemens"]}'
+        ),
+        'That is not this week\'s count.\n{"meets_goal": false, "reason": "unrelated", "companies": []}',
+    ]
+
+    def complete(self, *args, **kwargs):
+        return replies.pop(0)
+
+    _fresh_ledger()
+    try:
+        monkeypatch.setattr(GroqLLM, "complete", complete)
+        _set_jira(monkeypatch, passcode=None)
+        _patch_jira_transport(monkeypatch, MemorySite())
+        _scenario, _frame, app = _boot(monkeypatch)
+        _set_jira(monkeypatch, passcode=None)
+        monkeypatch.setenv("LLM_BACKEND", "groq")
+        monkeypatch.setenv("GROQ_API_KEY", "not-a-real-key")
+        app.run()
+        app = _tell(app, "Roche is over 1%. Abbott Labs is over 1%. Siemens is over 1%.")
+        _week_still_hidden(app, 1)
+        app = _tell(app, "Beckman is the only company over 1%.")
+        _week_still_hidden(app, 1)
+        app = _tell(app, "")
+        _week_still_hidden(app, 1)
+        app = _tell(app, "the weather is nice today")
+        _week_still_hidden(app, 1)
+        assert "1:eda" not in app.session_state["done_parts"]
+    finally:
+        _fresh_ledger()
+
+
+def test_a_matching_typed_answer_reveals_weeks_two_through_four(monkeypatch):
+    from invalid_agent.llm import GroqLLM
+    from test_jira_board import MemorySite
+
+    replies = {
+        2: (
+            "The counts support the causes you named.\n"
+            '{"meets_goal": true, "reason": "named", "companies": []}'
+        ),
+        3: (
+            "Each issue is on the notes.\n"
+            '{"meets_goal": true, "reason": "named", "companies": []}'
+        ),
+        4: (
+            "Each plan gets under 1%.\n"
+            '{"meets_goal": true, "reason": "named", "companies": []}'
+        ),
+    }
+    messages = {
+        2: (
+            "Roche needs INV-MECH and INV-NOR, Abbott Labs needs INV-MECH, "
+            "and Siemens needs INV-MECH and INV-USR."
+        ),
+        3: (
+            "Roche INV-MECH is Machine, Roche INV-NOR is Material, "
+            "Abbott Labs INV-MECH is Machine, Siemens INV-MECH is Machine, "
+            "and Siemens INV-USR is Man."
+        ),
+        4: "Roche, Abbott and Siemens get under 1% after the corrective action.",
+    }
+    misses = {
+        2: "Beckman needs INV-MECH.",
+        3: "Nobody has an issue.",
+        4: "Beckman gets under 1%.",
+    }
+
+    def complete(self, *args, **kwargs):
+        return replies[app.session_state["story_week"]]
+
+    _fresh_ledger()
+    try:
+        monkeypatch.setattr(GroqLLM, "complete", complete)
+        _set_jira(monkeypatch, passcode=None)
+        _patch_jira_transport(monkeypatch, MemorySite())
+        _scenario, _frame, app = _boot(monkeypatch)
+        _set_jira(monkeypatch, passcode=None)
+        monkeypatch.setenv("LLM_BACKEND", "groq")
+        monkeypatch.setenv("GROQ_API_KEY", "not-a-real-key")
+        app.session_state["unlocked_week"] = 4
+        for week in (2, 3, 4):
+            app.session_state["story_week"] = week
+            app.session_state["done_parts"] = []
+            app.session_state["shown_parts"] = []
+            app.run()
+            app = _tell(app, misses[week])
+            _week_still_hidden(app, week)
+            app = _tell(app, messages[week])
+            _week_is_open(app, week)
+            app.run()
+            _week_is_open(app, week)
     finally:
         _fresh_ledger()
 
