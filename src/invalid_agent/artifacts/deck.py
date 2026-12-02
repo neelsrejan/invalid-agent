@@ -107,6 +107,86 @@ def _quality_lines(facts: dict[str, Any]) -> list[str]:
     return list(quality.lines)
 
 
+def slide_cards(facts: dict[str, Any]) -> list[dict[str, str]]:
+    """One card per exec slide. The words match the deck this module writes."""
+    banner = str(facts.get("banner") or "Simulation. Synthetic data. Not for clinical use. Not a medical device.")
+    reports = _reports_only(facts)
+    device = str(facts.get("device") or "")
+    scenario_id = str(facts.get("scenario_id") or "")
+    if reports:
+        summary = (
+            f"Share of reports {_shown_percent(facts, 'rate_pct')} "
+            f"on {facts['k']} of {facts['n']} reports.\n"
+            f"Likely range {_shown_percent(facts, 'ci_low_pct')} to {_shown_percent(facts, 'ci_high_pct')}.\n"
+            "This file cannot measure the 2% promise. There is no spec line.\n"
+            f"Call: {cause_plain(str(facts['cause']))} / {facts['level']} ({facts['category']}).\n"
+            f"{facts['recommendation']}"
+        )
+        impact = (
+            f"{facts['k']} invalids of {facts['n']} reports.\n"
+            "This file counts problem reports. It does not price each invalid."
+        )
+        cause = (
+            f"{cause_plain(str(facts['cause']))} / {facts['level']}.\n"
+            f"Observed {_shown_percent(facts, 'rate_pct')}. Projected {_shown_percent(facts, 'after_pct')}.\n"
+            f"{facts['label']}"
+        )
+        contain = (
+            f"Watch {facts['level']}. Cost of invalids so far: ${facts['cost']}. "
+            "Risk: a second group that also stood out would remain in the file."
+            if facts["single"]
+            else "Do not single out one group. No leading group stood out."
+        )
+    else:
+        summary = (
+            f"Observed invalid rate {facts['rate_pct']:.2f}% "
+            f"on {facts['k']} of {facts['n']} runs.\n"
+            f"Likely range {facts['ci_low_pct']:.2f}% to {facts['ci_high_pct']:.2f}%.\n"
+            f"Spec is {facts['spec_pct']:.2f}% invalid "
+            f"(promised validity {facts['promised_pct']:.2f}%).\n"
+            f"Call: {facts['cause']} / {facts['level']} ({facts['category']}).\n"
+            f"{facts['recommendation']}"
+        )
+        impact = (
+            f"{facts['k']} invalids of {facts['n']} runs.\n"
+            f"${facts['unit']} per invalid, from the scenario file.\n"
+            f"Cost of invalids on this file: ${facts['cost']}.\n"
+            "That product is computed. It is not a quote from a customer invoice."
+        )
+        cause = (
+            f"{facts['cause']} / {facts['level']}.\n"
+            f"Observed {facts['rate_pct']:.2f}%. Projected {facts['after_pct']:.2f}%.\n"
+            f"{facts['label']}"
+        )
+        contain = (
+            f"Contain {facts['level']}. Cost of invalids so far: ${facts['cost']}. "
+            "Risk: a second stratum that also cleared the bar would remain in the field."
+            if facts["single"]
+            else "Do not contain a stratum. No leading stratum cleared the evidence bar."
+        )
+    option_b = (
+        "Widen the pull before a field action. No second cost is estimated in this file. "
+        "Risk: invalids continue while the team waits."
+    )
+    return [
+        {"title": "Invalid Bot", "body": f"{device}\nWeek-4 recommendation for {scenario_id}\n{banner}"},
+        {"title": "Executive summary", "body": summary},
+        {"title": "Impact", "body": impact},
+        {"title": "Quality cost", "body": "\n".join(_quality_lines(facts))},
+        {"title": "Root cause and effectiveness", "body": cause},
+        {"title": "Options", "body": f"Option A\n{contain}\n\nOption B\n{option_b}"},
+        {"title": "Recommendation", "body": f"{facts['recommendation']}\n{facts['d7']}"},
+        {
+            "title": "The ask",
+            "body": (
+                "Approve the recommendation this week, or send the case back for the wider pull.\n"
+                "Do not treat the projected rate as observed follow-up.\n"
+                + banner
+            ),
+        },
+    ]
+
+
 def write_deck(path: Path, facts: dict[str, Any]) -> Path:
     """Write the exec deck. Slide text is the close-out facts, not a new estimate."""
     prs = Presentation()

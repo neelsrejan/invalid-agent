@@ -239,6 +239,9 @@ def build_week_view(scenario: dict[str, Any], frame: pd.DataFrame, story_week: i
                 {
                     "id": task["id"],
                     "name": task["name"],
+                    "owner": task.get("owner"),
+                    "status": task.get("status"),
+                    "depends_on": list(task.get("depends_on") or []),
                     "start": task["start"],
                     "end": task["end"],
                     "days": (

@@ -1818,10 +1818,6 @@ def _render_jira_activity() -> None:
         else:
             st.info(notice)
         return
-    with checkout(_SRC):
-        from invalid_agent.ui.chrome import SANDBOX_CAPTION
-
-    st.caption(SANDBOX_CAPTION)
     _show_jira_banner("passcode")
     statuses = dict(st.session_state.get("jira_plan_status") or {})
     if st.session_state.get("jira_status_error"):
@@ -1897,64 +1893,49 @@ def _render_action_items(view: dict, week: int, step_id: str) -> None:
 
 
 def _render_carried(week: int) -> None:
+    """Open items from earlier weeks that are not already in Jira and not resolved."""
     if week <= 1:
         return
-    carried = [
-        item
-        for item in st.session_state.open_items
-        if int(item["week"]) < week
-        and item.get("kind") in {"ticket", "flag"}
-        and str(item.get("text") or "").strip()
-        and str(item.get("status") or "") != "done"
-    ]
-    known = dict(st.session_state.get("jira_key_status") or {})
     saved = dict(st.session_state.get("jira_keys") or {})
-    carried = [
-        item
-        for item in carried
-        if known.get(str(saved.get(_jira_cache_id(str(item.get("id") or ""))) or "")) != "Done"
-    ]
-    ours = set(_session_created_keys())
-    ours.update(str(key) for key in (st.session_state.get("jira_plan_keys") or {}).values() if key)
-    still = [
-        key
-        for key in (st.session_state.get("jira_still_open") or [])
-        if str(key).strip() and str(key) in ours and known.get(str(key)) != "Done"
-    ]
-    if not carried and not still:
+    known = dict(st.session_state.get("jira_key_status") or {})
+    carried = []
+    for item in st.session_state.open_items:
+        if int(item.get("week") or 0) >= week:
+            continue
+        if item.get("kind") not in {"ticket", "flag"}:
+            continue
+        if not str(item.get("text") or "").strip():
+            continue
+        if str(item.get("status") or "") == "done":
+            continue
+        jira_key = str(saved.get(_jira_cache_id(str(item.get("id") or ""))) or "")
+        if jira_key:
+            continue
+        if known.get(jira_key) == "Done":
+            continue
+        carried.append(item)
+    if not carried:
         return
     st.subheader("Still to do from earlier weeks")
-    notice = str(st.session_state.get("jira_notice") or "")
-    if "Nothing was sent" in notice and not st.session_state.get("jira_keys"):
-        st.caption("Nothing was filed, so these are still to do.")
     for item in carried:
         st.markdown(_say(_item_line(item)))
-    for key in still:
-        st.markdown(key)
 
 
 def _render_insights(week: int) -> None:
-    st.subheader(f"Week {week} insights")
     items = [
         item
         for item in st.session_state.open_items
-        if int(item["week"]) == week and str(item.get("text") or "").strip()
+        if int(item["week"]) == week and str(item.get("text") or "").strip() and item.get("kind") != "ticket"
     ]
     if not items:
-        st.markdown("No confirmed insight yet. Tell the agent what you see. A confirmed insight will land here.")
         return
+    st.subheader(f"Week {week} insights")
     for item in items:
-        if item.get("kind") == "ticket":
-            continue
         st.markdown(_say(_item_line(item)))
 
 
 def _render_talk(view: dict, beat_id: str, week: int, rules_only: bool) -> None:
     st.subheader("Talk to the agent")
-    if beat_id == "done":
-        st.caption("Ask about the four weeks. There is no current week on this page.")
-    else:
-        st.caption("Type a question, or type what you think is going on. The reply uses this week's counts.")
     talk_key = f"talk_text_{int(st.session_state.get('talk_nonce') or 0)}"
     with st.form("talk-form", clear_on_submit=True):
         message = st.text_input("Your question or insight", key=talk_key)
@@ -1963,7 +1944,6 @@ def _render_talk(view: dict, beat_id: str, week: int, rules_only: bool) -> None:
         _apply_talk(str(message or ""), view, beat_id, week, rules_only)
         st.rerun()
     prompts = example_prompts(view, beat_id)
-    st.caption("Or try one of these.")
     for index, prompt in enumerate(prompts):
         if st.button(_hide_codes(prompt), key=f"ex-{beat_id}-{index}"):
             _apply_talk(prompt, view, beat_id, week, rules_only)
@@ -1975,26 +1955,76 @@ def _render_talk(view: dict, beat_id: str, week: int, rules_only: bool) -> None:
         st.markdown(_say(str(last.get("text") or "")))
 
 
+def _slide_facts(view: dict, scenario: dict) -> dict:
+    return {
+        "scenario_id": str(scenario.get("id") or "case"),
+        "device": str(scenario.get("device") or "device"),
+        "banner": PUBLIC_BANNER if not view.get("estimable") else PRACTICE_BANNER,
+        "estimable": bool(view.get("estimable")),
+        "rate_pct": float(view["rate"]) * 100.0,
+        "k": int(view["k"]),
+        "n": int(view["n"]),
+        "ci_low_pct": float(view["ci_low"]) * 100.0,
+        "ci_high_pct": float(view["ci_high"]) * 100.0,
+        "spec_pct": float(scenario.get("spec_invalid_rate", 0.02)) * 100.0,
+        "promised_pct": float(scenario.get("promised_validity", 0.98)) * 100.0,
+        "cause": str(view.get("cause") or "no_single_cause"),
+        "level": str(view.get("level") or "the leading group"),
+        "category": "Leading group" if view.get("single") else "Unresolved",
+        "recommendation": str(view.get("decision") or ""),
+        "after_pct": float(view.get("after_rate") or 0.0) * 100.0,
+        "label": str(view.get("projection_sentence") or ""),
+        "single": bool(view.get("single")),
+        "cost": int(view.get("cost") or 0),
+        "unit": int(view.get("unit") or 0),
+        "held_runs": int(view.get("held_runs") or 0),
+        "quality_lines": list(view.get("quality_lines") or []),
+        "d7": str(view.get("decision") or ""),
+        "chart": view.get("chart"),
+    }
+
+
 def _offer_deck(view: dict, scenario: dict) -> None:
     if int(view["story_week"]) < 4:
         return
-    st.caption("The slide deck uses the same numbers as this wrap-up.")
-    if st.button("Prepare the slides", key="prepare-deck"):
-        payload = _deck_bytes(view, scenario)
-        st.session_state.deck_bytes = payload
-        st.session_state.deck_error = payload is None
-        st.rerun()
-    if st.session_state.get("deck_error"):
-        st.error("The slide file did not build. Try again. This page does not show the error detail.")
-    payload = st.session_state.get("deck_bytes")
-    if payload:
-        st.download_button(
-            "Download the slides",
-            data=payload,
-            file_name="exec_deck.pptx",
-            mime="application/vnd.openxmlformats-officedocument.presentationml.presentation",
-            key="download-deck",
-        )
+    import html
+
+    with checkout(_SRC):
+        from invalid_agent.artifacts.deck import slide_cards
+
+    try:
+        cards = slide_cards(_slide_facts(view, scenario))
+    except Exception as exc:
+        _LOG.error("slides failed: %s", type(exc).__name__)
+        st.markdown("The slides did not build.")
+        return
+    if not cards:
+        return
+    st.subheader("Executive slides")
+    index = int(st.session_state.get("slide_index") or 0)
+    index = max(0, min(index, len(cards) - 1))
+    card = cards[index]
+    body = html.escape(str(card.get("body") or "")).replace("\n", "<br>")
+    title = html.escape(str(card.get("title") or ""))
+    st.markdown(
+        (
+            '<div style="border:1px solid #0B3A5B;background:#FFFFFF;padding:16px;color:#1C2830">'
+            f'<div style="color:#0B3A5B;font-weight:700;font-size:1.3rem">{title}</div>'
+            f'<div style="margin-top:12px">{body}</div>'
+            "</div>"
+        ),
+        unsafe_allow_html=True,
+    )
+    st.markdown(f"**{index + 1} / {len(cards)}**")
+    previous, following = st.columns(2)
+    with previous:
+        if st.button("Previous", key="slide-prev", disabled=index <= 0):
+            st.session_state.slide_index = index - 1
+            st.rerun()
+    with following:
+        if st.button("Next", key="slide-next", disabled=index >= len(cards) - 1):
+            st.session_state.slide_index = index + 1
+            st.rerun()
 
 
 def _deck_bytes(view: dict, scenario: dict) -> bytes | None:
@@ -2082,6 +2112,13 @@ def _log_week_tickets(view: dict, week: int) -> None:
         _ensure_tickets(_issue_ticket_rows(view))
 
 
+def _csv_records(text: str) -> list[dict[str, str]]:
+    import csv
+    import io
+
+    return list(csv.DictReader(io.StringIO(text)))
+
+
 def _render_closeout_charts(view: dict, scenario: dict, week: int) -> None:
     """Practice close-out draws the weekly rate chart and the plan bars.
 
@@ -2091,15 +2128,6 @@ def _render_closeout_charts(view: dict, scenario: dict, week: int) -> None:
     chart = view.get("chart") or {}
     points = chart.get("points") or []
     if view.get("estimable") and points:
-        st.caption(
-            "Weekly rate chart on this practice file. The file counts test runs. "
-            "The center line is all invalids divided by all runs. "
-            "For a week with count n, the spread is the square root of center times (1 minus center) divided by n. "
-            "The high line is the center plus 3 times that spread. "
-            "The low line is the larger of 0 and the center minus 3 times that spread. "
-            "A red X is a rule-1 point, one week outside those lines. "
-            "These numbers are synthetic. They are not a clinical result."
-        )
         st.plotly_chart(
             p_chart_figure(chart),
             use_container_width=True,
@@ -2107,31 +2135,29 @@ def _render_closeout_charts(view: dict, scenario: dict, week: int) -> None:
         )
         after = view.get("after_chart") or {}
         if after.get("points"):
-            st.caption("The second line is a what-if on this same file. It is not a new test.")
             st.plotly_chart(
                 before_after_figure(chart, after),
                 use_container_width=True,
                 key=_widget_key(week, "closeout", "whatif"),
             )
-    elif not view.get("estimable"):
-        st.caption(
-            "This file counts problem reports, not test runs. "
-            "The page does not draw a weekly invalid-rate chart here."
-        )
     with checkout(_SRC):
         from invalid_agent.artifacts.controls import (
-            critical_path,
-            downloads,
+            change_rows,
+            charter_rows,
+            go_no_go,
+            plan_table_rows,
             schedule,
             swimlane_markdown,
+            wbs_csv,
         )
+        from invalid_agent.ui.chrome import plain_gate
         from invalid_agent.integrations.agile import (
-            burndown_csv,
+            burndown_figure,
             burndown_from_statuses,
             burndown_rows,
             overlay_jira,
         )
-        from invalid_agent.artifacts.gantt import gantt_figure
+        from invalid_agent.artifacts.gantt import dependency_figure, gantt_figure
         from invalid_agent.nodes.planner import build_plan, build_risks
 
     story_week = int(view.get("story_week") or week)
@@ -2144,55 +2170,42 @@ def _render_closeout_charts(view: dict, scenario: dict, week: int) -> None:
         for cursor in range(0, story_week + 1)
     ]
     _cursor, plan, risks = history[-1]
-    chain = ", ".join(_step_phrase(task_id) for task_id in critical_path(schedule(plan)))
+    if _part_shown(week, "closeout"):
+        st.subheader("Decision")
+        st.markdown(plain_gate(go_no_go(plan, risks, story_week)))
     st.markdown('<div id="plan-chart"></div>', unsafe_allow_html=True)
-    st.caption(
-        "Each bar is one task on the investigation plan, across days. "
-        "The plan is computed for this file. It is not a clinical timeline."
-    )
+    st.subheader("Plan")
     st.plotly_chart(
         gantt_figure(plan),
         use_container_width=True,
         key=_widget_key(week, "closeout", "plan"),
     )
-    st.caption(
-        f"The longest chain is {chain}. A task is on it when it has no spare days. "
-        "Owners by week sit next to those bars. "
-        "Responsible does the task. Accountable owns the result. Consulted was asked. Informed is told."
-    )
+    st.subheader("Owners by week")
     st.markdown(swimlane_markdown(plan, story_week, full_names=True))
-    st.markdown('<div id="closeout-downloads"></div>', unsafe_allow_html=True)
-    st.markdown("**Project files**")
-    for _label, filename, _mime, payload in downloads(plan, risks, story_week, history):
-        text = payload.decode("utf-8", errors="replace") if isinstance(payload, bytes) else str(payload)
-        st.markdown(f"**{filename}**")
-        if filename.endswith(".md"):
-            st.markdown(text)
-        else:
-            st.code(text, language="xml" if filename.endswith(".xml") else None)
+    st.subheader("Dependencies")
+    st.plotly_chart(
+        dependency_figure(plan),
+        use_container_width=True,
+        key=_widget_key(week, "closeout", "dependencies"),
+    )
+    st.subheader("Charter")
+    st.dataframe(charter_rows(plan, story_week), use_container_width=True)
+    st.subheader("Task list")
+    st.dataframe(_csv_records(wbs_csv(plan, schedule(plan), story_week)), use_container_width=True)
+    st.subheader("Change control")
+    st.dataframe(change_rows(history), use_container_width=True)
+    st.subheader("Plan tasks")
+    st.dataframe(plan_table_rows(plan), use_container_width=True)
     rows = burndown_rows([(cursor, item) for cursor, item, _risks in history])
     statuses = dict(st.session_state.get("jira_plan_status") or {})
     rows = overlay_jira(rows, burndown_from_statuses(plan, statuses, story_week))
-    open_tasks = [
-        _step_phrase(str(task_id))
-        for task_id, name in statuses.items()
-        if _status_word(str(name)) != "Done"
-    ]
-    if statuses and open_tasks:
-        chart_line = (
-            f"The plan chart is not the ticket list. Still to do on the plan: {', '.join(open_tasks)}. "
-            "Tickets from earlier weeks are listed separately."
-        )
-    elif statuses:
-        chart_line = "Every synced plan task is Done. Tickets from earlier weeks are listed separately."
-    else:
-        chart_line = (
-            "This chart is the investigation plan, not a count of tickets. "
-            "Tickets still to do are listed separately. Nothing here has been read from Jira."
-        )
-    st.caption(chart_line)
-    st.markdown("**burndown.csv**")
-    st.code(burndown_csv(rows), language=None)
+    st.subheader("Burndown")
+    st.plotly_chart(
+        burndown_figure(rows),
+        use_container_width=True,
+        key=_widget_key(week, "closeout", "burndown"),
+    )
+    st.dataframe(rows, use_container_width=True)
 
 
 def _company_order(name: str) -> tuple[int, str]:
@@ -2206,19 +2219,10 @@ def _company_order(name: str) -> tuple[int, str]:
 
 def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
     with checkout(_SRC):
-        from invalid_agent.ui.audit import closeout_card, hints_for
+        from invalid_agent.ui.audit import closeout_card
         from invalid_agent.ui.plain import code_phrase
     facts = view.get("explore") or {}
-    for line in hints_for(step_id):
-        st.markdown(_say(line))
-    st.caption(str(facts.get("share_line") or "invalid share of field problem reports"))
-    mart_line = str(view.get("mart_sentence") or "").strip()
-    if mart_line:
-        st.caption(mart_line)
     if step_id == "eda":
-        st.markdown(
-            "Note: companies with fewer than 100 reports are marked too few reports to judge and are not flagged."
-        )
         st.markdown("**First 10 rows of the dataset**")
         preview = _blank_preview(list(facts.get("preview") or []))
         if preview:
@@ -2246,9 +2250,7 @@ def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
                 use_container_width=True,
                 key=_widget_key(week, step_id, "share"),
             )
-        if not _part_shown(week, step_id):
-            st.caption("Which companies are over 1% stays off this page until Show me.")
-        else:
+        if _part_shown(week, step_id):
             st.markdown("**Invalid by company exceeding 1% and has enough N**")
             flagged = facts.get("flagged") or []
             if flagged:
@@ -2268,11 +2270,6 @@ def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
         return
     if step_id == "pareto":
         st.markdown("**Which problems show up most**")
-        st.markdown(
-            "These are the problem types, largest first. "
-            "The smallest set at the top is enough to bring the company under 1%. "
-            "A tie means any one of those types."
-        )
         bundles = sorted(
             list(facts.get("cause_sets") or []),
             key=lambda bundle: _company_order(str(bundle.get("name") or "")),
@@ -2308,24 +2305,10 @@ def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
                         f"Projected share {float(bundle.get('projected') or 0) * 100:.2f}%."
                     )
                 )
-        if not _part_shown(week, step_id):
-            st.caption("The smallest set and the projected share stay off this page until Show me.")
-        codes = []
-        for bundle in facts.get("cause_sets") or []:
-            for row in list(bundle.get("pareto") or []) + list(bundle.get("causes") or []):
-                code = str(row.get("code") or "")
-                if code and code not in codes:
-                    codes.append(code)
-        if codes:
-            st.caption(_say("Problem types on this chart: " + ", ".join(code_phrase(code) for code in codes) + "."))
         requests = list(facts.get("requests") or [])
         if requests and _part_shown(week, step_id):
             _ensure_tickets(_complaint_ticket_rows(view))
             st.subheader("Draft requests to manufacturers (from the independent data reviewer, not sent)")
-            st.markdown(
-                "These are draft requests from us, the independent reviewer of the public field data, "
-                "to each manufacturer. They are not sent."
-            )
             for request in requests:
                 item = _find_ticket(1, str(request.get("company") or ""))
                 if item:
@@ -2336,16 +2319,7 @@ def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
             _jira_sync_button(view, step_id, week)
         return
     if step_id == "responses":
-        st.markdown(
-            "On this page: [Company notes](#company-notes) · "
-            "[Cause diagrams](#cause-diagrams) · [Jira](#jira-findings)"
-        )
-        st.markdown('<div id="company-notes"></div>', unsafe_allow_html=True)
         st.markdown("**Company notes and cause diagrams**")
-        st.markdown(
-            "Note: each note is simulated and was not sent. "
-            "The fishbone (possible causes sorted into groups) marks the branch the note points at."
-        )
         shown = _part_shown(week, step_id)
         if facts.get("issues") and shown:
             _ensure_tickets(_issue_ticket_rows(view))
@@ -2373,22 +2347,15 @@ def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
         st.markdown('<div id="jira-findings"></div>', unsafe_allow_html=True)
         _jira_sync_button(view, step_id, week)
         return
-    st.markdown(
-        "On this page: [Close-out statements](#closeout-statements) · "
-        "[Plan chart](#plan-chart) · [Project files](#closeout-downloads)"
-    )
-    st.markdown('<div id="closeout-statements"></div>', unsafe_allow_html=True)
+    mart_line = str(view.get("mart_sentence") or "").strip()
+    if mart_line:
+        st.markdown("**Saved week**")
+        st.markdown(mart_line)
     st.markdown("**Close-out statements**")
-    st.markdown(
-        "Note: each close-out is simulated and was not sent. "
-        "The projected share is what remains after the cause set is removed."
-    )
-    for line in view.get("quality_lines") or []:
-        st.markdown(_say(str(line)))
     rows = list(facts.get("closeouts") or [])
     if not _part_shown(week, step_id):
-        st.caption("Each company's projected share stays off this page until Show me.")
-    elif not rows:
+        rows = []
+    if _part_shown(week, step_id) and not rows:
         st.markdown("No close-out is available for this case.")
     else:
         for row in sorted(rows, key=lambda row: _company_order(str(row.get("company") or ""))):
@@ -2407,7 +2374,7 @@ def _nav(week: int, beat: int, finished: bool, view: dict) -> None:
     back, forward = st.columns(2)
     with back:
         if week == 1 and not finished and not _part_done(week, "eda"):
-            st.caption("Week 1 is the start of the story.")
+            pass
         elif st.button("Back", key="back"):
             leaving = False
             if finished:
@@ -2424,8 +2391,6 @@ def _nav(week: int, beat: int, finished: bool, view: dict) -> None:
             return
         ready = _part_done(week, step.id)
         shown = _part_shown(week, step.id)
-        if not shown:
-            st.caption("Press Show me to see this week's finding.")
         if st.button("Show me", key="show-me", type="primary" if not shown else "secondary", disabled=shown):
             _reveal(view, step.id, week)
             st.rerun()
@@ -2603,11 +2568,10 @@ def _render_plan_sync(view: dict, scenario: dict, week: int, plan: dict | None) 
         if int(task.get("sim_week") or 0) <= story_week
     ]
     st.markdown("**Summary plan**")
-    st.caption("These are the tasks for this week. The button under the list sends them to Jira.")
-    for task in tasks:
-        name = str(task.get("name") or task.get("id") or "").strip()
-        if name:
-            st.markdown(f"- {name}")
+    st.dataframe(
+        [{"task": str(task.get("name") or task.get("id") or ""), "status": str(task.get("status") or "")} for task in tasks],
+        use_container_width=True,
+    )
     if _jira_click("Sync the plan to Jira", "jira-sync-plan", "plan"):
         try:
             _sync_plan(view, scenario, week)
@@ -2734,19 +2698,7 @@ def _render_guided(rows: list[tuple[Path, dict, str]], rules_only: bool) -> None
         st.stop()
 
     if finished:
-        rows = list(((view.get("explore") or {}).get("closeouts")) or [])
-        if rows and all(row.get("under") for row in rows):
-            outlook = "The projected invalid share falls under 1%."
-        elif rows:
-            outlook = "The projected invalid share does not fall under 1% for every company."
-        else:
-            outlook = "The week-4 cards carry the projected share."
         st.subheader("You finished the four weeks")
-        st.markdown(
-            "Week 1 named the companies over 1%. Week 2 named the causes that would bring them under. "
-            "Week 3 checked those causes. Week 4 is the projection. "
-            f"{outlook} Next, a person takes that recommendation to the lab. This page does not send it."
-        )
         tickets = _open_tickets()
         if tickets:
             count = len(tickets)
@@ -2754,8 +2706,6 @@ def _render_guided(rows: list[tuple[Path, dict, str]], rules_only: bool) -> None
             st.markdown(f"**Tickets on this page.** {count} {verb} still in the app.")
             for item in tickets:
                 st.markdown(_say(f"- {_ticket_label(item)}"))
-            if not st.session_state.get("jira_keys"):
-                st.caption("None of these were sent to Jira.")
         finish_note = str(st.session_state.get("jira_notice") or "").strip()
         if finish_note:
             if "could not" in finish_note:
@@ -2790,17 +2740,11 @@ def _render_guided(rows: list[tuple[Path, dict, str]], rules_only: bool) -> None
 
     step = GUIDE_STEPS[week - 1]
     _drop_stale_notice(week)
-    with checkout(_SRC):
-        from invalid_agent.ui.chrome import week_intro
-
     st.progress(week / 4)
     st.subheader(f"{progress_label(week, 0)} — {step.title}")
-    st.markdown(week_intro(step.id))
-    st.markdown(plain_case_label(str(scenario.get("title") or "")))
     plan, risks = (None, None)
     if _part_shown(week, step.id):
         plan, risks = _story_plan(view, scenario, week)
-    _render_week_gate(view, scenario, week, plan, risks)
     _render_carried(week)
     _render_action_items(view, week, step.id)
     _render_audit(view, step.id, scenario, week)

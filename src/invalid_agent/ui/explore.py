@@ -742,7 +742,7 @@ def _cause_sentence(data: dict[str, Any]) -> str:
     projected = float(data.get("projected") or 0.0) * 100
     return (
         f"{data['name']}: the smallest cause set that gets under 1% is {causes}. "
-        f"The projected invalid share of field problem reports is {projected:.2f}%."
+        f"The projected share is {projected:.2f}%."
     )
 
 
@@ -760,7 +760,7 @@ def _capa_sentence(rows: list[dict[str, Any]]) -> str:
         f"{row['company']} moves from {float(row['share']) * 100:.2f}% to {float(row['projected']) * 100:.2f}%"
         for row in rows
     ]
-    return "Projected invalid share of field problem reports after the fix: " + "; ".join(parts) + "."
+    return "Projected share after the fix: " + "; ".join(parts) + "."
 
 
 def _unknown_number(phrased: str, results: list[dict[str, Any]], template: str) -> bool:

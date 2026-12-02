@@ -199,6 +199,58 @@ def go_no_go(plan: dict[str, Any], risks: list[dict[str, Any]], week: int) -> st
     return "Proceed. Earlier tasks are done, and no risk is trending up."
 
 
+def charter_rows(plan: dict[str, Any], week: int) -> list[dict[str, str]]:
+    """Charter fields. The page shows this table, not the markdown paragraph."""
+    cause = cause_plain(str(plan.get("top_cause") or "no_single_cause"))
+    return [
+        {"field": "Case", "value": str(plan.get("scenario_id") or "")},
+        {"field": "Plan version", "value": str(plan.get("version") or "")},
+        {"field": "Story week", "value": str(int(week))},
+        {"field": "Start", "value": str(plan.get("start") or "")},
+        {"field": "Horizon days", "value": str(int(plan.get("horizon_days") or 0))},
+        {"field": "Leading cause", "value": cause},
+        {"field": "Group", "value": str(plan.get("top_level") or "")},
+    ]
+
+
+def change_rows(history: list[tuple[int, dict[str, Any], list[dict[str, Any]]]]) -> list[dict[str, str]]:
+    """One row per task the first time it appears. Columns are change, owner/ticket, status, date."""
+    rows: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for _story_week, plan, _risks in history:
+        for task in plan.get("tasks") or []:
+            task_id = str(task.get("id") or "")
+            if not task_id or task_id in seen:
+                continue
+            seen.add(task_id)
+            rows.append(
+                {
+                    "change": str(task.get("name") or task_id),
+                    "owner/ticket": f"{task.get('owner') or ''} / {task_id}",
+                    "status": str(task.get("status") or ""),
+                    "date": str(task.get("start") or ""),
+                }
+            )
+    return rows
+
+
+def plan_table_rows(plan: dict[str, Any]) -> list[dict[str, str]]:
+    """The plan as a table. This replaces the raw XML on the page."""
+    rows = []
+    for task in plan.get("tasks") or []:
+        deps = [str(item) for item in (task.get("depends_on") or [])]
+        rows.append(
+            {
+                "task": str(task.get("name") or task.get("id") or ""),
+                "start": str(task.get("start") or ""),
+                "end": str(task.get("end") or ""),
+                "dependency": ", ".join(deps),
+                "status": str(task.get("status") or ""),
+            }
+        )
+    return rows
+
+
 def charter_markdown(plan: dict[str, Any], week: int) -> str:
     cause = cause_plain(str(plan.get("top_cause") or "no_single_cause"))
     level = str(plan.get("top_level") or "the leading group")
@@ -593,8 +645,6 @@ def downloads(
     rows = [
         ("Download the charter", "charter.md", "text/markdown", charter_markdown(plan, week)),
         ("Download the task list", "wbs.csv", "text/csv", wbs_csv(plan, sched, week)),
-        ("Download the risk log", "raid.md", "text/markdown", raid_markdown(plan, risks, week)),
         ("Download the change log", "change_log.md", "text/markdown", change_log_markdown(history)),
-        ("Download the project plan", "plan.xml", "application/xml", mspdi_xml(plan, sched)),
     ]
     return [(label, name, mime, text.encode("utf-8")) for label, name, mime, text in rows]
