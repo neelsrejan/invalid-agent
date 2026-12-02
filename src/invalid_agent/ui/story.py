@@ -9,6 +9,7 @@ read from the warehouse when that file is present.
 from __future__ import annotations
 
 import math
+from datetime import date
 from typing import Any
 
 import pandas as pd
@@ -226,6 +227,27 @@ def build_week_view(scenario: dict[str, Any], frame: pd.DataFrame, story_week: i
         estimable=estimable,
         whole=whole,
     )
+    if week >= 4:
+        plan = build_plan(scenario, {"cause": str(top.get("cause") or "no_single_cause"), "level": level}, week)
+        view["plan_chart"] = {
+            "title": "Investigation plan — simulation, not for clinical use",
+            "x_axis": "date",
+            "y_axis": "task",
+            "start": plan.get("start"),
+            "horizon_days": int(plan.get("horizon_days") or 0),
+            "tasks": [
+                {
+                    "id": task["id"],
+                    "name": task["name"],
+                    "start": task["start"],
+                    "end": task["end"],
+                    "days": (
+                        date.fromisoformat(str(task["end"])) - date.fromisoformat(str(task["start"]))
+                    ).days,
+                }
+                for task in plan["tasks"]
+            ],
+        }
     return _jsonify(view)
 
 

@@ -55,7 +55,7 @@ def test_defaults_are_offline(monkeypatch):
     assert settings.database_url == ""
     assert settings.database_url_readonly == ""
     assert settings.groq_api_key == ""
-    assert settings.groq_model == "openai/gpt-oss-20b"
+    assert settings.groq_model == "qwen/qwen3.8-27b"
     assert settings.week1_groq_model == "qwen/qwen3.8-27b"
     assert settings.data_backend == "synthetic"
     assert settings.manufacturer_display == "real"
@@ -66,7 +66,9 @@ def test_week1_model_is_separate_from_the_narrator(monkeypatch):
     monkeypatch.setenv("WEEK1_GROQ_MODEL", "qwen/other")
     settings = load_settings()
     assert settings.week1_groq_model == "qwen/other"
-    assert settings.groq_model == "openai/gpt-oss-20b"
+    assert settings.groq_model == "qwen/qwen3.8-27b"
+    monkeypatch.setenv("GROQ_MODEL", "llama-3.1-8b-instant")
+    assert load_settings().groq_model == "qwen/qwen3.8-27b"
 
 
 def test_jira_requires_all_three_values(monkeypatch):

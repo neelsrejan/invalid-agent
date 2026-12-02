@@ -93,11 +93,131 @@ def test_neel_phrases_answer_on_every_week_and_do_not_unlock():
         assert "4,221" in counted["text"]
 
 
+def test_week_two_and_week_three_insights_differ_and_cite_their_charts():
+    week2 = _view(2)
+    week3 = _view(3)
+    _finding2, sentence2 = part_fact(week2, "pareto")
+    _finding3, sentence3 = part_fact(week3, "responses")
+    assert sentence2 != sentence3
+    assert "Week 2 cause charts" in sentence2
+    assert "mechanical problem 53" in sentence2
+    assert "projected share 0.58%" in sentence2
+    assert "fishbone" not in sentence2
+    assert "Week 3 notes and fishbone charts" in sentence3
+    assert "53 mechanical problem reports on the Machine branch" in sentence3
+    assert "projected share" not in sentence3
+
+
+def test_plan_axis_question_is_answered_from_the_chart_without_groq(monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    question = "the investigation plan looks about a 1 month timeline by the axis"
+    week4 = _view(4)
+    week4["revealed"] = False
+    reply = respond(question, week4, "closeout", ticket_key="Your ticket 1", flag_key="Flag 1")
+    assert reply["confirmed"] is False
+    assert "28 days, about one month" in reply["text"]
+    assert "horizontal axis" in reply["text"]
+    assert "2025-01-06" in reply["text"]
+    assert "Projected invalid share" not in reply["text"]
+    earlier = respond(question, _view(2), "pareto", ticket_key="Your ticket 1", flag_key="Flag 1")
+    assert earlier["confirmed"] is False
+    assert "not on this page" in earlier["text"]
+    pareto = respond(
+        "what does the horizontal axis of the pareto chart show",
+        _view(2),
+        "pareto",
+        ticket_key="Your ticket 1",
+        flag_key="Flag 1",
+    )
+    assert pareto["confirmed"] is False
+    assert "problem type" in pareto["text"]
+    assert "horizontal axis" in pareto["text"]
+    assert "28 days" not in pareto["text"]
+    assert "projected share" not in pareto["text"]
+    axis = respond(
+        "what does the horizontal axis show?",
+        _view(2),
+        "pareto",
+        ticket_key="Your ticket 1",
+        flag_key="Flag 1",
+    )
+    assert axis["confirmed"] is False
+    assert "problem type" in axis["text"]
+    assert "company" in axis["text"]
+    assert "not on this page" not in axis["text"]
+    duration = respond(
+        "how long has Roche been over 1%?",
+        _view(1),
+        "eda",
+        ticket_key="Your ticket 1",
+        flag_key="Flag 1",
+    )
+    assert duration["confirmed"] is False
+    assert "time axis" in duration["text"]
+    assert "Roche" in duration["text"]
+    assert "not on this page" not in duration["text"]
+    assert "gets under 1%" not in duration["text"]
+    month = respond(
+        "which month is on the pareto chart?",
+        _view(4),
+        "closeout",
+        ticket_key="Your ticket 1",
+        flag_key="Flag 1",
+    )
+    assert month["confirmed"] is False
+    assert "problem type" in month["text"]
+    assert "28 days" not in month["text"]
+    assert "4:closeout" not in str(month)
+    from invalid_agent.ui.weeks import _user_prompt
+
+    brief = _user_prompt(question, week4["explore"], "closeout", week4)
+    assert "Horizontal axis: date" in brief
+    assert "28 days" in brief
+    assert "Do not state the week's finding" in brief
+
+
+def test_each_week_prompt_stays_under_the_input_cap():
+    from invalid_agent.ui.prompt_budget import PROMPT_TOKEN_CAP, fit_user, prompt_tokens
+    from invalid_agent.ui.week1 import RUBRIC
+    from invalid_agent.ui.week1 import _user_prompt as week1_prompt
+    from invalid_agent.ui.weeks import _rubric
+    from invalid_agent.ui.weeks import _user_prompt
+
+    question = "the investigation plan looks about a 1 month timeline by the axis"
+    measured: dict[int, int] = {}
+    for week, step in enumerate(WEEKS, start=1):
+        view = _view(week)
+        view["revealed"] = False
+        if week == 1:
+            system = RUBRIC
+            user = week1_prompt(question, view["explore"], view)
+        else:
+            system = _rubric(step)
+            user = _user_prompt(question, view["explore"], step, view)
+        measured[week] = prompt_tokens(system, user)
+        assert measured[week] <= PROMPT_TOKEN_CAP
+        assert question in user
+        assert "User:" in user
+        assert "projected share" not in user.casefold()
+    view = _view(4)
+    view["revealed"] = True
+    opened = _user_prompt(question, view["explore"], "closeout", view)
+    measured[5] = prompt_tokens(_rubric("closeout"), opened)
+    assert measured[5] <= PROMPT_TOKEN_CAP
+    huge = "x" * 20000
+    packed = fit_user(RUBRIC, ["Table:\nRoche | 81 | 2249", huge], question)
+    assert prompt_tokens(RUBRIC, packed) <= PROMPT_TOKEN_CAP
+    assert "Roche | 81 | 2249" in packed
+    assert question in packed
+    assert huge not in packed
+    assert all(size <= PROMPT_TOKEN_CAP for size in measured.values()), measured
+
+
 def test_goal_claim_unlocks_and_show_me_logs_the_same_fact():
     expectations = {
         "eda": "Roche, Abbott Labs, and Siemens are over 1%.",
-        "pareto": "Roche needs INV-MECH and INV-NOR, Abbott Labs needs INV-MECH or INV-SW (tied at 4), and Siemens needs INV-MECH and INV-USR to get under 1%.",
-        "responses": "Roche INV-MECH is Machine, Roche INV-NOR is Material, Abbott Labs INV-MECH is Machine, Siemens INV-MECH is Machine, and Siemens INV-USR is Man.",
+        "pareto": "Week 2 cause charts. Roche: mechanical problem 53, no usable result 15, projected share 0.58%; Abbott Labs: mechanical problem or software abort tied at 4, projected share 0.80%; Siemens: mechanical problem 8, someone used it the wrong way 4, projected share 0.21%.",
+        "responses": "Week 3 notes and fishbone charts. Roche: 53 mechanical problem reports on the Machine branch, also listed with High Test Results; Roche: 15 no usable result reports on the Material branch, also listed with Incorrect, Inadequate or Imprecise Result or Readings; Abbott Labs: 4 mechanical problem reports on the Machine branch, also listed with Incorrect, Inadequate or Imprecise Result or Readings; Siemens: 8 mechanical problem reports on the Machine branch; Siemens: 4 someone used it the wrong way reports on the Man branch.",
         "closeout": "Roche gets under 1%, Abbott Labs gets under 1%, and Siemens gets under 1%.",
     }
     for week, step in enumerate(WEEKS, start=1):
@@ -398,6 +518,32 @@ def test_roche_closeout_chip_uses_roches_projected_rate():
     assert projected in card
     assert "Roche" in card
     assert ("gets under 1%" if roche["under"] else "stays over 1%") in card
+
+
+def test_closeout_chip_stays_hidden_until_show_me():
+    hidden = _view(4)
+    hidden["revealed"] = False
+    reply = respond(
+        "what is the projected invalid share after the fix",
+        hidden,
+        "closeout",
+        ticket_key="Your ticket 1",
+        flag_key="Flag 1",
+    )
+    assert reply["confirmed"] is False
+    assert "until Show me" in reply["text"]
+    assert "0.58%" not in reply["text"]
+    shown = _view(4)
+    shown["revealed"] = True
+    opened = respond(
+        "what is the projected invalid share after the fix",
+        shown,
+        "closeout",
+        ticket_key="Your ticket 1",
+        flag_key="Flag 1",
+    )
+    assert "0.58%" in opened["text"]
+    assert opened["confirmed"] is False
 
 
 def test_projected_share_chip_names_each_closeout_rate():

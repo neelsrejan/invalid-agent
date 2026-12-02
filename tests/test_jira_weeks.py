@@ -182,6 +182,42 @@ def test_close_session_closes_a_session_labeled_protected_issue(monkeypatch):
     assert any(issue["key"] == "INV-7" for issue in site.issues)
 
 
+def test_a_delete_uses_the_close_reserve_and_the_session_cap_still_holds(monkeypatch):
+    site = MemorySite()
+    ledger = DailyWriteLedger(None, "2026-11-30", DAILY_WRITE_LIMIT)
+    ledger.count = DAILY_WRITE_LIMIT - CLOSE_RESERVE
+    assert ledger.allow() is False
+    board = _visitor_board(monkeypatch, site, ledger=ledger, session_id="walk3")
+    label = session_label(board.session_id)
+    _plant(site, "INV-80", ["inv-visitor", label])
+    removed = board.delete_issue("INV-80")
+    assert removed["ok"] is True
+    assert removed["action"] == "deleted"
+    assert ledger.count == DAILY_WRITE_LIMIT - CLOSE_RESERVE
+    assert all(issue["key"] != "INV-80" for issue in site.issues)
+    blocked = board.file_ticket(
+        ticket_id="extra",
+        case_id="openfda_jje",
+        summary="extra",
+        description="extra",
+        creates_used=0,
+    )
+    assert blocked["action"] == "rate-limited"
+    assert blocked["scope"] == "daily-writes"
+    held_board = _visitor_board(
+        monkeypatch,
+        site,
+        ledger=ledger,
+        session_id="walk3",
+        session_writes=SESSION_WRITE_LIMIT,
+    )
+    _plant(site, "INV-81", ["inv-visitor", label])
+    held = held_board.delete_issue("INV-81")
+    assert held["action"] == "rate-limited"
+    assert held["scope"] == "session-writes"
+    assert any(issue["key"] == "INV-81" for issue in site.issues)
+
+
 def test_cleanup_is_not_blocked_by_a_full_daily_ledger(monkeypatch):
     site = MemorySite()
     ledger = DailyWriteLedger(None, "2026-11-30", DAILY_WRITE_LIMIT)

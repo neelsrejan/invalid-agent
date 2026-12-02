@@ -11,7 +11,7 @@ from typing import Any
 import pandas as pd
 
 from invalid_agent.data.mapping import INVALID_LABELS, normalize_label
-from invalid_agent.ui.plain import code_gloss, code_plain
+from invalid_agent.ui.plain import code_gloss, code_plain, gloss_tail
 
 THRESHOLD = 0.01
 MIN_REPORTS = 100
@@ -352,12 +352,41 @@ def show_me_fact(view: dict[str, Any], step_id: str) -> tuple[str, str]:
     if step_id == "pareto":
         parts = []
         for bundle in facts.get("cause_sets") or []:
-            parts.append(f"{bundle['name']} needs {_cause_label(bundle)}")
-        sentence = f"{_join(parts)} to get under 1%." if parts else "No company is over 1%."
+            tied = {str(code) for code in bundle.get("tied") or []}
+            bits = []
+            if tied:
+                names = " or ".join(gloss_tail(str(code)) for code in bundle.get("tied") or [])
+                bits.append(f"{names} tied at {int(bundle.get('tie_count') or 0)}")
+            bits.extend(
+                f"{gloss_tail(str(cause.get('code') or ''))} {int(cause.get('count') or 0)}"
+                for cause in bundle.get("causes") or []
+                if str(cause.get("code") or "") not in tied
+            )
+            projected = float(bundle.get("projected") or 0) * 100
+            detail = ", ".join(bits) if bits else "no cause"
+            parts.append(f"{bundle.get('name')}: {detail}, projected share {projected:.2f}%")
+        sentence = (
+            "Week 2 cause charts. " + "; ".join(parts) + "."
+            if parts
+            else "Week 2 cause charts. No company is over 1%."
+        )
         return "the causes that get each company under 1%", sentence
     if step_id == "responses":
-        parts = [f"{issue['company']} {issue['code']} is {issue['branch']}" for issue in facts.get("issues") or []]
-        sentence = f"{_join(parts)}." if parts else "There is no open issue."
+        parts = []
+        for issue in facts.get("issues") or []:
+            also = ""
+            others = [str(label) for label in issue.get("co_reported") or [] if str(label).strip()]
+            if others:
+                also = f", also listed with {others[0]}"
+            parts.append(
+                f"{issue.get('company')}: {int(issue.get('count') or 0)} "
+                f"{gloss_tail(str(issue.get('code') or ''))} reports on the {issue.get('branch')} branch{also}"
+            )
+        sentence = (
+            "Week 3 notes and fishbone charts. " + "; ".join(parts) + "."
+            if parts
+            else "Week 3 notes and fishbone charts. There is no open issue."
+        )
         return "the most likely cause branch per issue", sentence
     parts = []
     for row in facts.get("closeouts") or []:

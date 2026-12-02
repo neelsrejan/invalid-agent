@@ -237,6 +237,16 @@ def _forget_epic(key: str) -> None:
             del _EPICS[cache_key]
 
 
+def _exception_is_gone(exc: Exception) -> bool:
+    """A read that finds nothing left is success, not a failure."""
+    if isinstance(exc, KeyError):
+        return True
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if status == 404:
+        return True
+    return bool(re.search(r"\b404\b", f"{type(exc).__name__}: {exc}"))
+
+
 def review_marker(ticket_id: str, step: str) -> str:
     """Hidden comment tag. A later sync skips the step when this text is already there."""
     return f"[inv-sync:{ticket_id}:{step}]"
@@ -535,15 +545,35 @@ class TicketBoard:
         if protected_issue(key):
             return {"ok": False, "action": "skipped", "key": key, "error": "protected", "creates": 0}
         if not self._visitor_may_write(key):
+            if self._issue_is_gone(key):
+                return self._ok("already", key, creates=0)
             return self._visitor_refused(key)
+        # A delete of this session's issue is a close. It uses the close
+        # reserve, not the create budget. The session write cap still applies.
+        previous = self._meter_close
+        self._meter_close = True
         try:
             self._transport.request("DELETE", f"/rest/api/3/issue/{key}", None)
             _forget_epic(key)
+            self._issue_cache.pop(key, None)
             return self._ok("deleted", key, creates=0)
         except WriteCapReached as cap:
             return cap.result
         except Exception as exc:
+            if self._issue_is_gone(key):
+                self._issue_cache.pop(key, None)
+                return self._ok("already", key, creates=0)
             return self._failure(exc, key=key)
+        finally:
+            self._meter_close = previous
+
+    def _issue_is_gone(self, key: str) -> bool:
+        """True only when a fresh read says this key is not on the site."""
+        try:
+            self._transport.request("GET", f"/rest/api/3/issue/{key}?fields=status", None)
+        except Exception as exc:
+            return _exception_is_gone(exc)
+        return False
 
     def _transition(self, key: str, status_name: str, *, hop: bool) -> dict[str, Any]:
         current = self._transport.request("GET", f"/rest/api/3/issue/{key}?fields=status", None)

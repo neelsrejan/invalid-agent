@@ -331,7 +331,8 @@ def test_every_case_week_and_step_renders(monkeypatch):
                 assert "Hold. Lab tests passed" not in visible
                 assert "Synthetic rates" not in visible
                 assert "The longest chain is" in visible
-                assert "Download the charter" in visible
+                assert "RAID log" in visible
+                assert "Download the charter" not in visible
 
 
 def _plotly_specs(app) -> list[tuple[str, str]]:
@@ -373,11 +374,12 @@ def test_practice_closeout_draws_the_rate_chart_and_the_plan(monkeypatch):
     assert "SPI " not in visible
     assert all(item.label != "Mermaid source" for item in app.expander)
     assert "flowchart TB" not in visible
-    assert "Download the charter" in visible
-    assert "Download the task list" in visible
-    assert "Download the risk log" in visible
-    assert "Download the change log" in visible
-    assert "Download the project plan" in visible
+    assert "RAID log" in visible
+    assert "Download the charter" not in visible
+    assert "Download the task list" not in visible
+    assert "Download the risk log" not in visible
+    assert "Download the change log" not in visible
+    assert "Download the project plan" not in visible
     assert "does not draw a weekly invalid-rate chart" not in visible
     specs = _plotly_specs(app)
     keys = {key for key, _spec in specs}
@@ -557,7 +559,7 @@ def test_visitor_can_file_without_a_passcode(monkeypatch):
     assert any(str(label).startswith("inv-session-") for label in labels)
 
 
-def test_owner_passcode_unlocks_file_all_and_a_second_click_posts_nothing(monkeypatch):
+def test_the_page_does_not_mark_a_browser_as_the_owner(monkeypatch):
     from test_jira_board import MemorySite
 
     _set_jira(monkeypatch, passcode="owner-pass")
@@ -566,35 +568,19 @@ def test_owner_passcode_unlocks_file_all_and_a_second_click_posts_nothing(monkey
     _scenario, _frame, app = _boot(monkeypatch)
     _set_jira(monkeypatch, passcode="owner-pass")
     app.run()
-    assert not app.exception, app.exception
+    visible = _visible(app)
+    assert "Mark this browser" not in visible
+    assert not any(str(item.key) == "jira-passcode" for item in app.text_input)
     app = _click_key(app, "show-me")
-    assert "jira-file-all" in _button_keys(app)
-    _fill_passcode(app, "wrong-pass")
-    app = _click_key(app, "jira-unlock")
-    assert "jira-file-all" in _button_keys(app)
-    assert "stays a visitor" in _visible(app)
-    _fill_passcode(app, "owner-pass")
-    app = _click_key(app, "jira-unlock")
-    assert not app.exception, app.exception
-    assert app.session_state.get("jira_write_unlocked") is True
     app = _click_key(app, "jira-file-all")
     assert not app.exception, app.exception
-    notice = str(app.session_state.get("jira_notice") or "")
-    assert "Created" in notice
-    assert "Jira activity" in _visible(app)
-    activity = app.session_state.get("jira_activity") or []
-    keys = {str(row["key"]) for row in activity}
-    assert len(keys) == 3
-    assert all(key.startswith("INV-") for key in keys)
+    assert app.session_state.get("jira_write_unlocked") is not True
     created = site.posts("/rest/api/3/issue")
-    assert created, "expected File all to create issues"
-    labels = created[-1][2]["fields"]["labels"]
-    assert "inv-visitor" not in labels
+    assert created
+    assert "inv-visitor" in created[-1][2]["fields"]["labels"]
     before = len(created)
     app = _click_key(app, "jira-file-all")
-    assert not app.exception, app.exception
     assert len(site.posts("/rest/api/3/issue")) == before
-    assert "already in Jira" in str(app.session_state.get("jira_notice") or "")
 
 
 def test_a_rerun_does_not_read_jira_status(monkeypatch):
@@ -1183,7 +1169,8 @@ def test_later_weeks_hide_the_finding_and_week_three_tickets_until_show_me(monke
         app = _click_key(app, "show-me")
         shown = _visible(app)
         assert "Smallest set that gets under 1%" in shown
-        assert "over 1%" in shown
+        assert "Week 2 cause charts" in shown
+        assert "mechanical problem 53" in shown
         assert any(key.startswith("ticket-draft-") for key in _button_keys(app))
         app.session_state["story_week"] = 3
         app.run()
@@ -1337,6 +1324,53 @@ def test_a_typed_answer_that_does_not_match_stays_hidden(monkeypatch):
         app = _tell(app, "the weather is nice today")
         _week_still_hidden(app, 1)
         assert "1:eda" not in app.session_state["done_parts"]
+    finally:
+        _fresh_ledger()
+
+
+def test_a_matching_typed_answer_that_names_the_chart_still_reveals(monkeypatch):
+    from invalid_agent.llm import GroqLLM
+    from test_jira_board import MemorySite
+
+    messages = {
+        1: "From the Pareto, Roche, Abbott Labs, and Siemens are over 1%.",
+        2: (
+            "From the Pareto, Roche needs INV-MECH and INV-NOR, Abbott Labs needs INV-MECH, "
+            "and Siemens needs INV-MECH and INV-USR."
+        ),
+        3: (
+            "On the fishbone, Roche INV-MECH is Machine, Roche INV-NOR is Material, "
+            "Abbott Labs INV-MECH is Machine, Siemens INV-MECH is Machine, "
+            "and Siemens INV-USR is Man."
+        ),
+        4: "On the timeline, Roche, Abbott and Siemens get under 1% after the corrective action.",
+    }
+
+    def complete(self, *args, **kwargs):
+        return (
+            "The counts support the names you gave.\n"
+            '{"meets_goal": true, "reason": "named", "companies": ["Roche", "Abbott Labs", "Siemens"]}'
+        )
+
+    _fresh_ledger()
+    try:
+        monkeypatch.setattr(GroqLLM, "complete", complete)
+        _set_jira(monkeypatch, passcode=None)
+        _patch_jira_transport(monkeypatch, MemorySite())
+        _scenario, _frame, app = _boot(monkeypatch)
+        _set_jira(monkeypatch, passcode=None)
+        monkeypatch.setenv("LLM_BACKEND", "groq")
+        monkeypatch.setenv("GROQ_API_KEY", "not-a-real-key")
+        app.session_state["unlocked_week"] = 4
+        for week, text in messages.items():
+            app.session_state["story_week"] = week
+            app.session_state["done_parts"] = []
+            app.session_state["shown_parts"] = []
+            app.run()
+            app = _tell(app, text)
+            _week_is_open(app, week)
+            nxt = next(button for button in app.button if button.key == "next")
+            assert nxt.disabled is False
     finally:
         _fresh_ledger()
 
@@ -1529,8 +1563,11 @@ def test_connected_plan_sync_uses_the_plan_tasks_expander(monkeypatch):
         app = _click_key(app, "show-me")
         app = _click_key(app, "jira-sync-plan")
         labels = [str(item.label) for item in app.expander]
-        assert "Plan tasks" in labels
+        assert "Plan tasks" not in labels
         assert "Tickets closed" not in labels
+        assert "Plan tasks" in _visible(app)
+        assert "/jira/software/c/projects/INV/boards" in _visible(app)
+        assert "/browse/" not in _visible(app)
         app.session_state["unlocked_week"] = 2
         app.session_state["story_week"] = 2
         app.run()
@@ -1746,3 +1783,197 @@ def test_an_in_flight_jira_run_disables_every_jira_button(monkeypatch):
         assert app.session_state.get("jira_running") in {"", None}
     finally:
         _fresh_ledger()
+
+
+def _company_headers(app) -> list[str]:
+    names = []
+    for item in app.subheader:
+        text = str(item.value)
+        folded = text.casefold()
+        if any(token in folded for token in ("roche", "abbott", "siemens")):
+            names.append(text)
+    return names
+
+
+def test_charts_are_grouped_under_company_headers_before_show_me(monkeypatch):
+    _scenario, _frame, app = _boot(monkeypatch)
+    assert "All companies" in [str(item.value) for item in app.subheader]
+    app.session_state["unlocked_week"] = 4
+    app.session_state["story_week"] = 2
+    app.run()
+    assert _company_headers(app) == ["Roche", "Abbott Labs", "Siemens"]
+    assert any(key.startswith("2-pareto") for key, _spec in _plotly_specs(app))
+    assert "Smallest set that gets under 1%" not in _visible(app)
+    app.session_state["story_week"] = 3
+    app.run()
+    assert _company_headers(app) == ["Roche", "Abbott Labs", "Siemens"]
+    assert any("fishbone" in key for key, _spec in _plotly_specs(app))
+    app.session_state["story_week"] = 4
+    app.run()
+    app = _click_key(app, "show-me")
+    assert _company_headers(app)[:3] == ["Roche", "Abbott Labs", "Siemens"]
+
+
+def test_still_to_do_follows_this_run(monkeypatch):
+    _scenario, _frame, app = _boot(monkeypatch)
+    app.session_state["unlocked_week"] = 3
+    app.session_state["story_week"] = 3
+    app.session_state["open_items"] = [
+        {"week": 1, "kind": "ticket", "text": "Old open ticket", "status": "open", "id": "W1-old"},
+        {"week": 2, "kind": "ticket", "text": "Finished earlier", "status": "done", "id": "W2-done"},
+    ]
+    app.session_state["jira_activity"] = [{"action": "filed", "key": "INV-201"}]
+    app.session_state["jira_key_status"] = {"INV-201": "To Do", "INV-9": "To Do"}
+    app.session_state["jira_still_open"] = ["INV-201", "INV-9"]
+    app.run()
+    visible = _visible(app)
+    assert "Old open ticket" in visible
+    assert "Finished earlier" not in visible
+    assert "INV-201" in visible
+    assert "INV-9" not in visible
+    app.session_state["open_items"][0]["status"] = "done"
+    app.session_state["jira_key_status"] = {"INV-201": "Done"}
+    app.run()
+    visible = _visible(app)
+    assert "Still to do from earlier weeks" not in visible
+    assert "Old open ticket" not in visible
+    assert "INV-201" not in visible
+
+
+def test_finish_deletes_only_issues_this_run_created(monkeypatch):
+    from test_jira_board import MemorySite
+
+    _fresh_ledger()
+    try:
+        site = MemorySite()
+        site._n = 200
+        _set_jira(monkeypatch, passcode=None)
+        _patch_jira_transport(monkeypatch, site)
+        _scenario, _frame, app = _boot(monkeypatch)
+        _set_jira(monkeypatch, passcode=None)
+        app = _click_key(app, "show-me")
+        app = _click_key(app, "jira-file-all")
+        created = {issue["key"] for issue in site.issues}
+        assert created
+        assert all(key.startswith("INV-20") for key in created)
+        site.issues.append(
+            {
+                "key": "INV-900",
+                "summary": "Someone else's issue",
+                "labels": ["leave-this"],
+                "status": "To Do",
+                "type": "Task",
+                "fields": {},
+            }
+        )
+        app.session_state["unlocked_week"] = 4
+        app.session_state["story_week"] = 4
+        app.run()
+        app = _click_key(app, "show-me")
+        app = _click_key(app, "next")
+        assert not app.exception, app.exception
+        notice = str(app.session_state.get("jira_notice") or "")
+        assert "Removed" in notice
+        assert "could not" not in notice
+        assert "super-secret-token" not in _visible(app)
+        left = {issue["key"] for issue in site.issues}
+        assert left == {"INV-900"}
+        app.session_state["finished"] = False
+        app.session_state["done_parts"] = ["4:closeout"]
+        app.run()
+        app = _click_key(app, "next")
+        again = str(app.session_state.get("jira_notice") or "")
+        assert again == "Nothing new was removed."
+        assert "super-secret-token" not in again
+        assert {issue["key"] for issue in site.issues} == {"INV-900"}
+    finally:
+        _fresh_ledger()
+
+
+def test_finish_reports_a_delete_failure_without_the_token(monkeypatch):
+    from test_jira_board import MemorySite
+
+    _fresh_ledger()
+    try:
+        site = MemorySite()
+        site._n = 200
+        _set_jira(monkeypatch, passcode=None)
+        _patch_jira_transport(monkeypatch, site)
+        _scenario, _frame, app = _boot(monkeypatch)
+        _set_jira(monkeypatch, passcode=None)
+        app = _click_key(app, "show-me")
+        app = _click_key(app, "jira-file-all")
+        site.deny_delete = True
+        app.session_state["unlocked_week"] = 4
+        app.session_state["story_week"] = 4
+        app.run()
+        app = _click_key(app, "show-me")
+        app = _click_key(app, "next")
+        notice = str(app.session_state.get("jira_notice") or "")
+        assert "could not be deleted" in notice
+        assert "super-secret-token" not in notice
+        assert "super-secret-token" not in _visible(app)
+        assert site.issues
+        tickets = [item for item in app.session_state["open_items"] if item.get("kind") == "ticket"]
+        assert tickets
+        assert all(str(item.get("status") or "") != "done" for item in tickets)
+        assert "still in the app" in _visible(app)
+    finally:
+        _fresh_ledger()
+
+
+def test_finish_reports_a_missing_permission_and_does_not_pretend_it_removed_them(monkeypatch):
+    from test_jira_board import MemorySite
+
+    _fresh_ledger()
+    try:
+        site = MemorySite()
+        site._n = 200
+        _set_jira(monkeypatch, passcode=None)
+        _patch_jira_transport(monkeypatch, site)
+        _scenario, _frame, app = _boot(monkeypatch)
+        _set_jira(monkeypatch, passcode=None)
+        app = _click_key(app, "show-me")
+        app = _click_key(app, "jira-file-all")
+        created = {issue["key"] for issue in site.issues}
+        assert created
+        site.delete_error = "You are missing permission to delete this issue"
+        app.session_state["unlocked_week"] = 4
+        app.session_state["story_week"] = 4
+        app.run()
+        app = _click_key(app, "show-me")
+        app = _click_key(app, "next")
+        notice = str(app.session_state.get("jira_notice") or "")
+        assert "could not be deleted" in notice
+        assert "Nothing new was removed." not in notice
+        assert created <= {issue["key"] for issue in site.issues}
+        kept = {str(row.get("key") or "") for row in app.session_state.get("jira_activity") or []}
+        assert created <= kept
+        app.session_state["finished"] = False
+        app.session_state["done_parts"] = ["4:closeout"]
+        app.run()
+        app = _click_key(app, "next")
+        again = str(app.session_state.get("jira_notice") or "")
+        assert again != "Nothing new was removed."
+        assert "could not be deleted" in again
+        assert created <= {issue["key"] for issue in site.issues}
+    finally:
+        _fresh_ledger()
+
+
+def test_a_plan_axis_question_does_not_reveal_the_week(monkeypatch):
+    _scenario, _frame, app = _boot(monkeypatch)
+    app.session_state["unlocked_week"] = 4
+    app.session_state["story_week"] = 4
+    app.run()
+    app = _tell(app, "the investigation plan looks about a 1 month timeline by the axis")
+    visible = _visible(app)
+    assert "28 days, about one month" in visible
+    assert "horizontal axis" in visible
+    assert "Projected invalid share" not in visible
+    assert "4:closeout" not in (app.session_state.get("shown_parts") or [])
+    app.session_state["story_week"] = 2
+    app.run()
+    app = _tell(app, "what does the investigation plan axis show")
+    assert "not on this page" in _visible(app)
+    assert "2:pareto" not in (app.session_state.get("shown_parts") or [])

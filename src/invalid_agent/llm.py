@@ -8,7 +8,7 @@ also replaced by the template. The public demo's configured backend is Groq.
 ``llamacpp`` loads a GGUF through ``llama-cpp-python``. The suggested small
 file, for a local or self-hosted run, is Llama 3.2 1B.
 ``groq`` calls Groq's free hosted API (``GROQ_MODEL``, default
-``openai/gpt-oss-20b``). That is the public-demo narrator. Streamlit
+``qwen/qwen3.8-27b``). That is the public-demo narrator. Streamlit
 Community Cloud has no Ollama. Neither extra package is imported unless
 that backend is selected. If the call fails or the fidelity
 guard rejects the draft,
@@ -24,7 +24,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from invalid_agent.config import Settings, load_settings
+from invalid_agent.config import Settings, groq_model_name, load_settings
 from invalid_agent.guards.numeric_fidelity import check_narrative
 from invalid_agent.narrative import SYSTEM_PROMPT, prompt_for, render
 
@@ -85,22 +85,58 @@ class OllamaLLM:
         return str(response.json()["message"]["content"])
 
 
+class GroqCallError(RuntimeError):
+    """A Groq call failed. ``reason`` is safe to show: a class name or an HTTP status."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(reason)
+
+
+def safe_call_reason(exc: BaseException) -> str:
+    """Exception class or HTTP status. Never the body and never a key."""
+    if isinstance(exc, GroqCallError):
+        return exc.reason
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    name = type(exc).__name__
+    if name == "HTTPStatusError" and status:
+        return f"HTTPStatusError {int(status)}"
+    if "Timeout" in name:
+        return "TimeoutException"
+    return name
+
+
+def failure_caption(reason: str) -> str:
+    """The sentence shown when a hosted call does not answer.
+
+    A 413 or 429 is a short busy line. Any other reason is the exception
+    class or the HTTP status, never a response body and never a key.
+    """
+    cleaned = str(reason or "").strip()
+    if not cleaned:
+        return ""
+    if cleaned == "busy":
+        return "The hosted model is busy. This answer is from the page."
+    return f"The hosted model did not return an answer ({cleaned})."
+
+
 class GroqLLM:
     """Hosted free-tier narrator. The key stays in the Authorization header.
 
     Calls are spaced by two seconds across the process, so concurrent
-    Streamlit sessions share one clock. A 429 waits for Retry-After, or two
-    seconds when that header is missing. The waits in one call stop at 15
-    seconds and the caller falls back to the template. An empty gpt-oss reply
-    is retried once with a larger max_tokens. reasoning_effort stays low so
-    the free token budget is not spent on hidden reasoning.
+    Streamlit sessions share one clock. An empty body, a 429, or a 5xx
+    is tried once more. A timeout is not tried again, and a 413 is not
+    tried again. A 413 or a 429
+    is reported as busy. Any other error names the exception class or the
+    HTTP status and does not include the response body or the key.
+    reasoning_effort is none and the completion budget is 500 tokens.
+    A retired model id is replaced before the request.
     """
 
     name = "groq"
     _pace_lock = threading.Lock()
     _next_ok = 0.0
     _min_interval = 2.0
-    _max_retry_wait = 15.0
 
     def __init__(self, api_key: str, model: str) -> None:
         if not api_key:
@@ -111,7 +147,8 @@ class GroqLLM:
                 "when the hosted key is missing. CI sets LLM_BACKEND=deterministic and does not need the key."
             )
         self._api_key = api_key
-        self.model = model or "openai/gpt-oss-20b"
+        self.model = groq_model_name(model)
+        self.last_failure = ""
 
     def _pace(self) -> None:
         import time
@@ -128,51 +165,18 @@ class GroqLLM:
         system: str,
         user: str,
         temperature: float = 0.1,
-        reasoning_effort: str = "low",
-        timeout: float = 180.0,
+        reasoning_effort: str = "none",
+        timeout: float = 30.0,
     ) -> str:
-        import time
-
-        import httpx
-
-        from invalid_agent.config import GROQ_CHAT_URL
-
+        del reasoning_effort
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": _chat_payload(system, user),
             "temperature": temperature,
-            "max_tokens": 2048,
-            "reasoning_effort": reasoning_effort,
+            "max_completion_tokens": 500,
+            "reasoning_effort": "none",
         }
-        empty_retried = False
-        waited = 0.0
-        response: Any = None
-        for attempt in range(4):
-            self._pace()
-            response = httpx.post(
-                GROQ_CHAT_URL,
-                headers={"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json"},
-                json=payload,
-                timeout=timeout,
-            )
-            if response.status_code == 429 and attempt < 3:
-                delay = _retry_after_seconds(response.headers)
-                if waited + delay > self._max_retry_wait:
-                    raise RuntimeError(
-                        "Groq retry wait would exceed 15 seconds. Falling back to the template."
-                    )
-                time.sleep(delay)
-                waited += delay
-                continue
-            response.raise_for_status()
-            content = str(response.json()["choices"][0]["message"].get("content") or "")
-            if content.strip():
-                return content
-            if empty_retried:
-                raise RuntimeError("Groq returned an empty reply")
-            empty_retried = True
-            payload["max_tokens"] = 4096
-        raise RuntimeError("Groq returned an empty reply")
+        return self._content(payload, timeout=timeout)
 
     def select_tools(self, message: str, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
         import json
@@ -192,7 +196,8 @@ class GroqLLM:
             "tools": [{"type": "function", "function": spec} for spec in tools],
             "tool_choice": "auto",
             "temperature": 0,
-            "max_tokens": 400,
+            "max_completion_tokens": 500,
+            "reasoning_effort": "none",
         }
         message_obj = self._message(payload)
         picked: list[dict[str, Any]] = []
@@ -231,37 +236,62 @@ class GroqLLM:
                 {"role": "user", "content": json.dumps({"question": message, "results": results})},
             ],
             "temperature": 0,
-            "max_tokens": 300,
+            "max_completion_tokens": 500,
+            "reasoning_effort": "none",
         }
         return str(self._message(payload).get("content") or "").strip()
 
-    def _message(self, payload: dict[str, Any]) -> dict[str, Any]:
-        import time
+    def _content(self, payload: dict[str, Any], *, timeout: float) -> str:
+        message = self._message(payload, timeout=timeout)
+        content = str(message.get("content") or "").strip()
+        if content:
+            return content
+        self.last_failure = "empty content"
+        raise GroqCallError("empty content")
 
+    def _message(self, payload: dict[str, Any], timeout: float = 30.0) -> dict[str, Any]:
         import httpx
 
         from invalid_agent.config import GROQ_CHAT_URL
 
-        waited = 0.0
+        last_reason = "empty content"
         response: Any = None
-        for attempt in range(4):
+        for _attempt in range(2):
             self._pace()
-            response = httpx.post(
-                GROQ_CHAT_URL,
-                headers={"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json"},
-                json=payload,
-                timeout=8.0,
-            )
-            if response.status_code == 429 and attempt < 3:
-                delay = _retry_after_seconds(response.headers)
-                if waited + delay > self._max_retry_wait:
-                    raise RuntimeError("Groq retry wait would exceed 15 seconds.")
-                time.sleep(delay)
-                waited += delay
+            try:
+                response = httpx.post(
+                    GROQ_CHAT_URL,
+                    headers={"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json"},
+                    json=payload,
+                    timeout=timeout,
+                )
+            except httpx.TimeoutException:
+                self.last_failure = "TimeoutException"
+                raise GroqCallError("TimeoutException") from None
+            code = int(getattr(response, "status_code", 0) or 0)
+            if code == 413:
+                self.last_failure = "busy"
+                raise GroqCallError("busy")
+            if code == 429:
+                last_reason = "busy"
                 continue
-            response.raise_for_status()
-            return dict(response.json()["choices"][0]["message"])
-        raise RuntimeError("Groq returned no tool message")
+            if code >= 500:
+                last_reason = f"HTTPStatusError {code}"
+                continue
+            if code >= 400:
+                self.last_failure = f"HTTPStatusError {code}"
+                raise GroqCallError(self.last_failure)
+            try:
+                message = dict(response.json()["choices"][0]["message"])
+            except Exception:
+                last_reason = "empty content"
+                continue
+            if str(message.get("content") or "").strip() or message.get("tool_calls"):
+                self.last_failure = ""
+                return message
+            last_reason = "empty content"
+        self.last_failure = last_reason
+        raise GroqCallError(last_reason)
 
 
 class LlamaCppLLM:
@@ -287,20 +317,6 @@ class LlamaCppLLM:
             temperature=temperature,
         )
         return str(result["choices"][0]["message"]["content"])
-
-
-def _retry_after_seconds(headers: Any) -> float:
-    raw = ""
-    getter = getattr(headers, "get", None)
-    if getter is not None:
-        raw = str(getter("Retry-After", "") or getter("retry-after", "") or "")
-    try:
-        delay = float(raw)
-    except (TypeError, ValueError):
-        return 2.0
-    if delay < 0:
-        return 2.0
-    return delay
 
 
 _llm_override: ContextVar[LLM | None] = ContextVar("invalid_agent_llm_override", default=None)
@@ -354,8 +370,8 @@ def narrate(task: str, facts: dict[str, Any], llm: LLM | None = None) -> tuple[s
     draft = ""
     try:
         draft = llm.complete(system=SYSTEM_PROMPT, user=prompt_for(task, facts), temperature=0.1)
-    except Exception as exc:  # network, missing model, parse error from the server
-        error = f"{type(exc).__name__}: {exc}"
+    except Exception as exc:  # network, missing model, or a refused status
+        error = safe_call_reason(exc)
     check = check_narrative(draft, facts) if draft else None
     if check is not None and check.ok:
         text = draft.rstrip() + "\n\n_Narrative source: model draft accepted by the numeric-fidelity check._\n"
@@ -410,7 +426,7 @@ def narrate_status(facts: dict[str, Any], llm: LLM | None = None) -> dict[str, t
             temperature=0.1,
         )
     except Exception as exc:
-        error = f"{type(exc).__name__}: {exc}"
+        error = safe_call_reason(exc)
     sections = _split_status(draft)
     rendered: dict[str, tuple[str, dict[str, Any]]] = {}
     for audience, task in _STATUS_AUDIENCES:
