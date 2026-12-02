@@ -196,7 +196,7 @@ def company_share_figure(companies: list[dict[str, Any]]) -> go.Figure:
     )
     figure.add_hline(y=1, line_color=_RED, line_dash="dot", annotation_text="1%")
     figure.update_layout(
-        title="Invalid share of field problem reports",
+        title="Invalid share by company",
         yaxis_title="Invalid share (%)",
         template="plotly_white",
         height=380,

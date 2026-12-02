@@ -711,7 +711,7 @@ def _company_sentence(rows: list[dict[str, Any]]) -> str:
         f"{row['name']} {int(row['invalid'])} of {int(row['total'])} ({float(row['share']) * 100:.2f}%)"
         for row in rows[:8]
     )
-    return f"Invalid share of field problem reports: {listed}."
+    return f"Company shares: {listed}."
 
 
 def threshold_sentence(facts: dict[str, Any]) -> str:
