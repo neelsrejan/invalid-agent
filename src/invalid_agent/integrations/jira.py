@@ -544,6 +544,10 @@ class TicketBoard:
             if self._issue_is_gone(key):
                 return self._ok("already", key, creates=0)
             return self._visitor_refused(key)
+        # A delete of this session's issue is a close. It uses the close
+        # reserve, not the create budget. The session write cap still applies.
+        previous = self._meter_close
+        self._meter_close = True
         try:
             self._transport.request("DELETE", f"/rest/api/3/issue/{key}", None)
             _forget_epic(key)
@@ -556,6 +560,8 @@ class TicketBoard:
                 self._issue_cache.pop(key, None)
                 return self._ok("already", key, creates=0)
             return self._failure(exc, key=key)
+        finally:
+            self._meter_close = previous
 
     def _issue_is_gone(self, key: str) -> bool:
         """True only when a fresh read says this key is not on the site."""

@@ -23,6 +23,8 @@ def answer_chart(message: str, view: dict[str, Any]) -> str | None:
         return _plan_answer(view)
     if "axis" in text or "axes" in text:
         return _axes_on_page(view)
+    if "how long" in text:
+        return _duration_answer(view)
     return None
 
 
@@ -37,9 +39,18 @@ def _named_chart(text: str) -> str:
 
 
 def _about_plan(text: str) -> bool:
-    if any(word in text for word in ("timeline", "gantt", "how long", "plan chart", "investigation plan")):
+    if any(word in text for word in ("timeline", "gantt", "plan chart", "investigation plan")):
         return True
-    return "month" in text and ("plan" in text or "axis" in text or "timeline" in text)
+    if "how long" in text and any(word in text for word in ("plan", "gantt", "task", "timeline")):
+        return True
+    return "month" in text and any(word in text for word in ("plan", "axis", "timeline", "gantt"))
+
+
+def _duration_answer(view: dict[str, Any]) -> str:
+    return (
+        "These charts do not have a time axis, so they do not show how long a company has been over 1%. "
+        + _company_answer(view)
+    )
 
 
 def _plan_answer(view: dict[str, Any]) -> str:

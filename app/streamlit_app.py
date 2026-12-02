@@ -1073,7 +1073,7 @@ def _delete_run_issues() -> str:
         if row.get("epic")
     }
     ordered = [key for key in keys if key not in epics] + [key for key in keys if key in epics]
-    removed = 0
+    deleted = 0
     failed = 0
     removed_keys: list[str] = []
     try:
@@ -1083,11 +1083,12 @@ def _delete_run_issues() -> str:
             error = str(result.get("error") or "")
             detail = str(result.get("detail") or "")
             lowered = f"{error} {detail}".casefold()
-            if result.get("ok") and action in {"deleted", "already"}:
-                removed += 1
+            if result.get("ok") and action == "deleted":
+                deleted += 1
+                removed_keys.append(key)
+            elif result.get("ok") and action == "already":
                 removed_keys.append(key)
             elif any(mark in lowered for mark in ("404", "not found", "keyerror", "missing ")):
-                removed += 1
                 removed_keys.append(key)
             else:
                 failed += 1
@@ -1110,8 +1111,10 @@ def _delete_run_issues() -> str:
         st.session_state.jira_still_open = [
             key for key in (st.session_state.get("jira_still_open") or []) if str(key) not in gone
         ]
-    noun = "issue" if removed == 1 else "issues"
-    text = f"Removed {removed} Jira {noun} from this run."
+    if deleted == 0 and failed == 0:
+        return "Nothing new was removed."
+    noun = "issue" if deleted == 1 else "issues"
+    text = f"Removed {deleted} Jira {noun} from this run."
     if failed:
         text = f"{text} {failed} could not be deleted."
     return text

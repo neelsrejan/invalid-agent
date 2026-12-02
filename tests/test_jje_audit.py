@@ -134,6 +134,40 @@ def test_plan_axis_question_is_answered_from_the_chart_without_groq(monkeypatch)
     assert "horizontal axis" in pareto["text"]
     assert "28 days" not in pareto["text"]
     assert "projected share" not in pareto["text"]
+    axis = respond(
+        "what does the horizontal axis show?",
+        _view(2),
+        "pareto",
+        ticket_key="Your ticket 1",
+        flag_key="Flag 1",
+    )
+    assert axis["confirmed"] is False
+    assert "problem type" in axis["text"]
+    assert "company" in axis["text"]
+    assert "not on this page" not in axis["text"]
+    duration = respond(
+        "how long has Roche been over 1%?",
+        _view(1),
+        "eda",
+        ticket_key="Your ticket 1",
+        flag_key="Flag 1",
+    )
+    assert duration["confirmed"] is False
+    assert "time axis" in duration["text"]
+    assert "Roche" in duration["text"]
+    assert "not on this page" not in duration["text"]
+    assert "gets under 1%" not in duration["text"]
+    month = respond(
+        "which month is on the pareto chart?",
+        _view(4),
+        "closeout",
+        ticket_key="Your ticket 1",
+        flag_key="Flag 1",
+    )
+    assert month["confirmed"] is False
+    assert "problem type" in month["text"]
+    assert "28 days" not in month["text"]
+    assert "4:closeout" not in str(month)
     from invalid_agent.ui.weeks import _user_prompt
 
     brief = _user_prompt(question, week4["explore"], "closeout", week4)
@@ -484,6 +518,32 @@ def test_roche_closeout_chip_uses_roches_projected_rate():
     assert projected in card
     assert "Roche" in card
     assert ("gets under 1%" if roche["under"] else "stays over 1%") in card
+
+
+def test_closeout_chip_stays_hidden_until_show_me():
+    hidden = _view(4)
+    hidden["revealed"] = False
+    reply = respond(
+        "what is the projected invalid share after the fix",
+        hidden,
+        "closeout",
+        ticket_key="Your ticket 1",
+        flag_key="Flag 1",
+    )
+    assert reply["confirmed"] is False
+    assert "until Show me" in reply["text"]
+    assert "0.58%" not in reply["text"]
+    shown = _view(4)
+    shown["revealed"] = True
+    opened = respond(
+        "what is the projected invalid share after the fix",
+        shown,
+        "closeout",
+        ticket_key="Your ticket 1",
+        flag_key="Flag 1",
+    )
+    assert "0.58%" in opened["text"]
+    assert opened["confirmed"] is False
 
 
 def test_projected_share_chip_names_each_closeout_rate():

@@ -129,7 +129,7 @@ def _small_company_sentence(facts: dict[str, Any]) -> str:
     return f"{', '.join(names[:-1])}, and {names[-1]} have too few reports to judge."
 
 
-def chip_reply(message: str, facts: dict[str, Any], step_id: str) -> str | None:
+def chip_reply(message: str, facts: dict[str, Any], step_id: str, *, revealed: bool = True) -> str | None:
     """Answer a suggested chip from the table. A chip never gets the mismatch line."""
     from invalid_agent.ui.audit import prompts_for
 
@@ -178,6 +178,8 @@ def chip_reply(message: str, facts: dict[str, Any], step_id: str) -> str | None:
             f"are {', '.join(others)}."
         )
     if "projected" in cleaned and "invalid share" in cleaned:
+        if not revealed:
+            return "The close-out finding stays off this page until Show me."
         rows = list(facts.get("closeouts") or [])
         if rows:
             parts = [
@@ -186,6 +188,8 @@ def chip_reply(message: str, facts: dict[str, Any], step_id: str) -> str | None:
             ]
             return "Projected invalid share after the fix: " + ", ".join(parts) + "."
     if "plan" in cleaned and "under 1" in cleaned:
+        if not revealed:
+            return "The close-out finding stays off this page until Show me."
         row = _named_closeout(cleaned, facts)
         if row:
             projected = float(row.get("projected") or 0) * 100
@@ -236,7 +240,7 @@ def judge_week(message: str, view: dict[str, Any], client: Any | None, step_id: 
     facts = view.get("explore") or {}
     if step_id not in {"pareto", "responses", "closeout"}:
         return _python(message, facts, step_id, "no week", revealed=bool(view.get("revealed", True)))
-    canned = chip_reply(message, facts, step_id)
+    canned = chip_reply(message, facts, step_id, revealed=bool(view.get("revealed", True)))
     if canned:
         return WeekVerdict(canned, False, "chip", ())
     direct = _open_question(message, facts, step_id)

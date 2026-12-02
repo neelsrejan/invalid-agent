@@ -1836,7 +1836,8 @@ def test_finish_deletes_only_issues_this_run_created(monkeypatch):
         app.run()
         app = _click_key(app, "next")
         again = str(app.session_state.get("jira_notice") or "")
-        assert "could not" not in again
+        assert again == "Nothing new was removed."
+        assert "super-secret-token" not in again
         assert {issue["key"] for issue in site.issues} == {"INV-900"}
     finally:
         _fresh_ledger()
@@ -1868,7 +1869,8 @@ def test_finish_reports_a_delete_failure_without_the_token(monkeypatch):
         assert site.issues
         tickets = [item for item in app.session_state["open_items"] if item.get("kind") == "ticket"]
         assert tickets
-        assert any(str(item.get("status") or "") != "done" for item in tickets)
+        assert all(str(item.get("status") or "") != "done" for item in tickets)
+        assert "still in the app" in _visible(app)
     finally:
         _fresh_ledger()
 
