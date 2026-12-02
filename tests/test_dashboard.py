@@ -76,7 +76,7 @@ def test_week_one_boots_with_the_agent_and_a_locked_next(monkeypatch):
     assert "Your question or insight" in visible
     assert "First 10 rows of the dataset" in visible
     assert "Aggregated invalid data by company" in visible
-    assert "Invalid by company exceeding 1% and has enough N" in visible
+    assert "Invalid by company exceeding 1% and has enough N" not in visible
     assert "too few reports to judge and are not flagged." in visible
     assert "Which case" not in visible
     assert not list(getattr(app, "selectbox", []))
@@ -147,6 +147,7 @@ def test_a_question_clears_the_box_and_later_weeks_render(monkeypatch):
     app = _click_key(app, "show-me")
     assert _visible(app).count("Insight:") == 1
     app.session_state["done_parts"] = []
+    app.session_state["shown_parts"] = []
     app.run()
     app = _click_key(app, "show-me")
     assert _visible(app).count("Insight:") == 1

@@ -288,11 +288,19 @@ def test_every_case_week_and_step_renders(monkeypatch):
             app.session_state["story_week"] = week
             app.session_state["finished"] = False
             app.session_state["done_parts"] = []
+            app.session_state["shown_parts"] = []
             app.run()
             assert not app.exception, (case_id, week, app.exception)
             visible = _visible(app)
             assert "cannot load" not in visible
             assert f"Week {week} of 4" in visible
+            if week == 1:
+                assert "Invalid by company exceeding 1%" not in visible
+            if week == 2:
+                assert "Smallest set that gets under 1%" not in visible
+                assert "Projected share " not in visible
+            if week == 4:
+                assert "Projected invalid share" not in visible
             if week == 1 and case_id == "openfda_jje":
                 assert "That is the week-1 finding" not in visible
                 assert "Roche, Abbott Labs, and Siemens are over 1%" not in visible
@@ -349,6 +357,7 @@ def test_practice_closeout_draws_the_rate_chart_and_the_plan(monkeypatch):
     assert "The longest chain is step 1, step 4, step 5, step 6, step 8, step 10." in visible
     assert "Owners by week" in visible
     assert "does not state the finding until then." in visible
+    assert "Projected invalid share" not in visible
     assert "Hold. Lab tests passed, but complaints in the field did not fall" not in visible
     app = _click_key(app, "show-me")
     revealed = _visible(app)
@@ -877,6 +886,7 @@ def test_start_over_returns_to_week_one_and_keeps_jira_keys(monkeypatch):
     app.session_state["story_week"] = 4
     app.session_state["finished"] = True
     app.session_state["done_parts"] = ["1:eda", "4:closeout"]
+    app.session_state["shown_parts"] = ["1:eda", "4:closeout"]
     app.session_state["open_items"] = [
         {"id": "W1-roche", "week": 1, "kind": "ticket", "text": "Roche", "status": "open"}
     ]
@@ -894,6 +904,7 @@ def test_start_over_returns_to_week_one_and_keeps_jira_keys(monkeypatch):
     app = _click_key(app, "start-over")
     assert app.session_state["story_week"] == 1
     assert app.session_state["done_parts"] == []
+    assert app.session_state["shown_parts"] == []
     assert app.session_state["open_items"] == []
     assert app.session_state["jira_keys"] == keys
     assert app.session_state["jira_plan_keys"] == plan_keys
@@ -1127,18 +1138,100 @@ def test_the_finding_and_the_plan_sync_wait_for_show_me(monkeypatch):
         visible = _visible(app)
         assert "That is the week-1 finding" not in visible
         assert "Roche, Abbott Labs, and Siemens are over 1%" not in visible
+        assert "Invalid by company exceeding 1%" not in visible
         assert "Sync the plan to Jira" not in visible
         assert "jira-sync-plan" not in _button_keys(app)
         assert "Read the table, then press Show me." in visible
         app = _click_key(app, "show-me")
         visible = _visible(app)
         assert "That is the week-1 finding" in visible
+        assert "Invalid by company exceeding 1%" in visible
         plan_at = visible.find("**Summary plan**")
         if plan_at < 0:
             plan_at = visible.find("Summary plan")
         button_at = visible.find("Sync the plan to Jira")
         assert plan_at >= 0 and button_at > plan_at
         assert "jira-sync-plan" in _button_keys(app)
+    finally:
+        _fresh_ledger()
+
+
+def test_later_weeks_hide_the_finding_and_week_three_tickets_until_show_me(monkeypatch):
+    from test_jira_board import MemorySite
+
+    _fresh_ledger()
+    try:
+        _set_jira(monkeypatch, passcode=None)
+        _patch_jira_transport(monkeypatch, MemorySite())
+        _scenario, _frame, app = _boot(monkeypatch)
+        _set_jira(monkeypatch, passcode=None)
+        app.session_state["unlocked_week"] = 4
+        app.session_state["story_week"] = 2
+        app.run()
+        visible = _visible(app)
+        assert "Smallest set that gets under 1%" not in visible
+        assert "Projected share " not in visible
+        app = _click_key(app, "show-me")
+        assert "Smallest set that gets under 1%" in _visible(app)
+        app.session_state["story_week"] = 3
+        app.run()
+        keys = _button_keys(app)
+        assert not any(key.startswith("ticket-issue-") for key in keys)
+        assert "File in Jira" not in _visible(app)
+        app = _click_key(app, "show-me")
+        assert any(key.startswith("ticket-issue-") for key in _button_keys(app))
+        app.session_state["story_week"] = 4
+        app.run()
+        assert "Projected invalid share" not in _visible(app)
+        app = _click_key(app, "show-me")
+        assert "Projected invalid share" in _visible(app)
+    finally:
+        _fresh_ledger()
+
+
+def test_a_typed_answer_does_not_reveal_the_header_or_the_plan_sync(monkeypatch):
+    from invalid_agent.llm import GroqLLM
+    from test_jira_board import MemorySite
+
+    _fresh_ledger()
+    try:
+        monkeypatch.setattr(
+            GroqLLM,
+            "complete",
+            lambda self, *args, **kwargs: (
+                "The counts support the names you gave.\n"
+                '{"meets_goal": true, "reason": "named", "companies": ["Roche", "Abbott Labs", "Siemens"]}'
+            ),
+        )
+        _set_jira(monkeypatch, passcode=None)
+        _patch_jira_transport(monkeypatch, MemorySite())
+        _scenario, _frame, app = _boot(monkeypatch)
+        _set_jira(monkeypatch, passcode=None)
+        monkeypatch.setenv("LLM_BACKEND", "groq")
+        monkeypatch.setenv("GROQ_API_KEY", "not-a-real-key")
+        app.run()
+        box = next(item for item in app.text_input if str(item.key or "").startswith("talk_text_"))
+        box.set_value("Roche is over 1%. Abbott Labs is over 1%. Siemens is over 1%.")
+        tell = next(item for item in app.button if item.label == "Tell the agent")
+        tell.click()
+        app.run()
+        assert not app.exception, app.exception
+        visible = _visible(app)
+        assert "1:eda" in app.session_state["done_parts"]
+        assert "1:eda" not in (app.session_state.get("shown_parts") or [])
+        assert "That is the week-1 finding" not in visible
+        assert "Invalid by company exceeding 1%" not in visible
+        assert "does not state the finding until then." in visible
+        assert "Sync the plan to Jira" not in visible
+        assert "jira-sync-plan" not in _button_keys(app)
+        show = next(button for button in app.button if button.key == "show-me")
+        assert not show.disabled
+        app = _click_key(app, "show-me")
+        visible = _visible(app)
+        assert "That is the week-1 finding" in visible
+        assert "jira-sync-plan" in _button_keys(app)
+        show = next(button for button in app.button if button.key == "show-me")
+        assert show.disabled
     finally:
         _fresh_ledger()
 
