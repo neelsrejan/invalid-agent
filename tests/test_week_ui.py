@@ -265,6 +265,33 @@ def test_week_three_renders_when_fishbones_share_a_branch(monkeypatch):
     assert "Sync findings to Jira" not in visible
 
 
+_BANNED_SHARE_TITLE = "invalid share of field problem reports"
+
+
+def _figure_from_chart(chart):
+    import plotly.io as pio
+
+    spec = str(getattr(chart, "spec", "") or "")
+    if not spec.strip():
+        return None
+    return pio.from_json(spec)
+
+
+def _assert_share_phrase_absent(app) -> None:
+    """The banned caption is gone from visible text and from every Plotly title."""
+    assert _BANNED_SHARE_TITLE not in _visible(app).casefold()
+    for chart in list(app.main.get("plotly_chart")):
+        figure = _figure_from_chart(chart)
+        if figure is None:
+            continue
+        title_obj = figure.layout.title
+        title = "" if title_obj is None else str(getattr(title_obj, "text", "") or "")
+        assert _BANNED_SHARE_TITLE not in title.casefold(), (chart.key, title)
+        if str(chart.key or "").endswith("-share"):
+            assert title == "Invalid share by company"
+            assert str(figure.layout.yaxis.title.text) == "Invalid share (%)"
+
+
 def test_every_case_week_and_step_renders(monkeypatch):
     import streamlit as st
 
@@ -307,7 +334,7 @@ def test_every_case_week_and_step_renders(monkeypatch):
                 assert "Projected share " not in visible
             if week == 4:
                 assert "Projected invalid share" not in visible
-            assert "invalid share of field problem reports" not in visible
+            _assert_share_phrase_absent(app)
             assert f"{week}:" not in (app.session_state.get("shown_parts") or [])
             if week == 1 and case_id == "openfda_jje":
                 assert "That is the week-1 finding" not in visible
@@ -358,7 +385,7 @@ def test_practice_closeout_draws_the_rate_chart_and_the_plan(monkeypatch):
     assert "Dependencies" in visible
     assert "Change control" in visible
     assert "Executive slides" in visible
-    assert "invalid share of field problem reports" not in visible
+    _assert_share_phrase_absent(app)
     assert "RAID log" not in visible
     assert "Prepare the slides" not in visible
     assert "Projected invalid share" not in visible
@@ -418,7 +445,7 @@ def test_public_closeout_does_not_draw_an_invalid_rate_chart(monkeypatch):
     assert not app.exception, app.exception
     visible = _visible(app)
     assert "Weekly rate chart on this practice file" not in visible
-    assert "invalid share of field problem reports" not in visible
+    _assert_share_phrase_absent(app)
     assert "Dependencies" in visible
     specs = _plotly_specs(app)
     keys = {key for key, _spec in specs}
@@ -1128,7 +1155,7 @@ def test_the_finding_and_the_plan_sync_wait_for_show_me(monkeypatch):
         assert "Invalid by company exceeding 1%" not in visible
         assert "Sync the plan to Jira" not in visible
         assert "jira-sync-plan" not in _button_keys(app)
-        assert "invalid share of field problem reports" not in visible
+        _assert_share_phrase_absent(app)
         app = _click_key(app, "show-me")
         visible = _visible(app)
         assert "Invalid by company exceeding 1%" in visible
@@ -1195,7 +1222,7 @@ def _week_still_hidden(app, week: int) -> None:
     visible = _visible(app)
     step = {1: "eda", 2: "pareto", 3: "responses", 4: "closeout"}[week]
     assert f"{week}:{step}" not in (app.session_state.get("shown_parts") or [])
-    assert "invalid share of field problem reports" not in visible
+    _assert_share_phrase_absent(app)
     show = next(button for button in app.button if button.key == "show-me")
     assert not show.disabled
     if week == 1:
@@ -1221,7 +1248,7 @@ def _week_is_open(app, week: int) -> None:
     step = {1: "eda", 2: "pareto", 3: "responses", 4: "closeout"}[week]
     assert f"{week}:{step}" in app.session_state["shown_parts"]
     assert f"{week}:{step}" in app.session_state["done_parts"]
-    assert "invalid share of field problem reports" not in visible
+    _assert_share_phrase_absent(app)
     show = next(button for button in app.button if button.key == "show-me")
     assert show.disabled
     if week == 1:
