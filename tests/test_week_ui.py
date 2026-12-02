@@ -58,6 +58,7 @@ def test_action_items_follow_the_goal_and_link_to_a_ticket(monkeypatch):
     assert _week1_ids(app) == []
 
     app.session_state["done_parts"] = ["1:eda"]
+    app.session_state["shown_parts"] = ["1:eda"]
     app.run()
     assert not app.exception, app.exception
     visible = _visible(app)
@@ -110,11 +111,17 @@ def test_action_items_follow_the_goal_and_link_to_a_ticket(monkeypatch):
 
     app.query_params.clear()
     app.session_state["done_parts"] = ["1:eda"]
+    app.session_state["shown_parts"] = ["1:eda"]
     app.run()
     view = build_week_view(scenario, frame, 2)
     app = _click_key(app, "next")
     visible = _visible(app)
     assert "Still to do from earlier weeks" in visible
+    assert "Draft requests to manufacturers (from the independent data reviewer, not sent)" not in visible
+    assert not any(str(button.key or "").startswith("ticket-draft-") for button in app.button)
+    assert "over 1%" not in visible
+    app = _click_key(app, "show-me")
+    visible = _visible(app)
     assert "Draft requests to manufacturers (from the independent data reviewer, not sent)" in visible
     assert "W1 (Independent review to Roche): Data alert: field validity issue above 1%" in visible
     assert "independent reviewer of the public field data" in visible
@@ -1171,8 +1178,13 @@ def test_later_weeks_hide_the_finding_and_week_three_tickets_until_show_me(monke
         visible = _visible(app)
         assert "Smallest set that gets under 1%" not in visible
         assert "Projected share " not in visible
+        assert "over 1%" not in visible
+        assert not any(key.startswith("ticket-draft-") for key in _button_keys(app))
         app = _click_key(app, "show-me")
-        assert "Smallest set that gets under 1%" in _visible(app)
+        shown = _visible(app)
+        assert "Smallest set that gets under 1%" in shown
+        assert "over 1%" in shown
+        assert any(key.startswith("ticket-draft-") for key in _button_keys(app))
         app.session_state["story_week"] = 3
         app.run()
         keys = _button_keys(app)
@@ -1221,6 +1233,9 @@ def test_a_typed_answer_does_not_reveal_the_header_or_the_plan_sync(monkeypatch)
         assert "1:eda" not in (app.session_state.get("shown_parts") or [])
         assert "That is the week-1 finding" not in visible
         assert "Invalid by company exceeding 1%" not in visible
+        assert "Action Items" not in visible
+        assert "File in Jira" not in visible
+        assert "File all in Jira" not in visible
         assert "does not state the finding until then." in visible
         assert "Sync the plan to Jira" not in visible
         assert "jira-sync-plan" not in _button_keys(app)
@@ -1229,6 +1244,9 @@ def test_a_typed_answer_does_not_reveal_the_header_or_the_plan_sync(monkeypatch)
         app = _click_key(app, "show-me")
         visible = _visible(app)
         assert "That is the week-1 finding" in visible
+        assert "Action Items" in visible
+        assert "File in Jira" in visible
+        assert "File all in Jira" in visible
         assert "jira-sync-plan" in _button_keys(app)
         show = next(button for button in app.button if button.key == "show-me")
         assert show.disabled

@@ -1811,7 +1811,7 @@ def _render_jira_activity() -> None:
 
 
 def _render_action_items(view: dict, week: int, step_id: str) -> None:
-    if week != 1 or step_id != "eda" or not _part_done(week, step_id):
+    if week != 1 or step_id != "eda" or not _part_shown(week, step_id):
         return
     _ensure_tickets(_complaint_ticket_rows(view))
     items = [
@@ -2254,7 +2254,7 @@ def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
         if codes:
             st.caption(_say("Problem types on this chart: " + ", ".join(code_phrase(code) for code in codes) + "."))
         requests = list(facts.get("requests") or [])
-        if requests:
+        if requests and _part_shown(week, step_id):
             _ensure_tickets(_complaint_ticket_rows(view))
             st.subheader("Draft requests to manufacturers (from the independent data reviewer, not sent)")
             st.markdown(
