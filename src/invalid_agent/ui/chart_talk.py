@@ -126,43 +126,60 @@ def _axes_on_page(view: dict[str, Any]) -> str:
 
 
 def chart_brief(view: dict[str, Any], *, revealed: bool) -> str:
-    """Compact chart facts for the model. Finding lines wait until the page shows them."""
+    """Axes, ranges, and the top rows. The table already holds every count."""
     lines = ["Charts on the page:"]
     week = int(view.get("story_week") or 1)
     facts = view.get("explore") or {}
-    if week >= 1 and facts.get("companies"):
-        lines.append("Company share chart. Horizontal axis: company. Vertical axis: invalid share.")
-        for row in facts.get("companies") or []:
-            lines.append(
-                f"{row.get('name')}: {int(row.get('invalid') or 0)} of {int(row.get('total') or 0)}, "
-                f"{float(row.get('share') or 0) * 100:.2f}%."
-            )
-    if week >= 2:
-        lines.append("Pareto chart per company. Horizontal axis: problem type. Vertical axis: invalid reports. A line shows the cumulative share.")
-        for bundle in facts.get("cause_sets") or []:
-            counts = ", ".join(
-                f"{row.get('code')} {int(row.get('count') or 0)}" for row in bundle.get("pareto") or []
-            )
-            lines.append(f"{bundle.get('name')} bars: {counts}.")
-            if revealed:
-                lines.append(f"{bundle.get('name')} projected share {float(bundle.get('projected') or 0) * 100:.2f}%.")
-    if week >= 3:
+    companies = list(facts.get("companies") or [])
+    if week >= 1 and companies:
+        shares = [float(row.get("share") or 0) * 100 for row in companies]
+        ranked = sorted(companies, key=lambda row: float(row.get("share") or 0), reverse=True)[:3]
+        top = ", ".join(
+            f"{row.get('name')} {int(row.get('invalid') or 0)} of {int(row.get('total') or 0)} "
+            f"({float(row.get('share') or 0) * 100:.2f}%)"
+            for row in ranked
+        )
+        lines.append(
+            "Company share chart. Horizontal axis: company. Vertical axis: invalid share. "
+            f"{len(companies)} companies, share from {min(shares):.2f}% to {max(shares):.2f}%. Top: {top}."
+        )
+    bundles = list(facts.get("cause_sets") or [])
+    if week >= 2 and bundles:
+        lines.append(
+            "Pareto chart per company. Horizontal axis: problem type. "
+            "Vertical axis: invalid reports. A line shows the cumulative share."
+        )
+        for bundle in bundles:
+            bars = list(bundle.get("pareto") or [])[:3]
+            counts = ", ".join(f"{row.get('code')} {int(row.get('count') or 0)}" for row in bars)
+            lines.append(f"{bundle.get('name')} top bars: {counts}.")
+    issues = list(facts.get("issues") or [])
+    if week >= 3 and issues:
         lines.append("Fishbone chart per issue. The marked branch is the one the note names. There is no numeric axis.")
-        for issue in facts.get("issues") or []:
+        for issue in issues:
             lines.append(
-                f"{issue.get('company')} {issue.get('code')}: {int(issue.get('count') or 0)} reports, branch {issue.get('branch')}."
+                f"{issue.get('company')} {issue.get('code')}: {int(issue.get('count') or 0)} reports, "
+                f"branch {issue.get('branch')}."
             )
-    if week >= 4 and view.get("plan_chart"):
-        plan = view["plan_chart"]
+    plan = view.get("plan_chart") or {}
+    tasks = list(plan.get("tasks") or [])
+    if week >= 4 and plan and tasks:
+        last = max(str(task.get("end") or "") for task in tasks)
         lines.append(
             f"Investigation plan chart. Title: {plan.get('title')}. "
             f"Horizontal axis: date, from {plan.get('start')}, {int(plan.get('horizon_days') or 0)} days. "
-            "Vertical axis: task."
+            f"Vertical axis: task. {len(tasks)} tasks. The last bar ends on {last}."
         )
-        for task in plan.get("tasks") or []:
-            lines.append(f"{task.get('id')} {task.get('name')}: {task.get('start')} to {task.get('end')}, {int(task.get('days') or 0)} days.")
-        if not revealed:
-            lines.append("The close-out finding is not on the page yet.")
     if not revealed:
         lines.append("Do not state the week's finding. It is not on the page yet.")
     return "\n".join(lines)
+
+
+def chart_extra(view: dict[str, Any]) -> str:
+    """Task dates. This is the first section dropped when the prompt is over the cap."""
+    plan = view.get("plan_chart") or {}
+    tasks = list(plan.get("tasks") or [])
+    if int(view.get("story_week") or 1) < 4 or not tasks:
+        return ""
+    rows = [f"{task.get('id')} {task.get('start')} to {task.get('end')}" for task in tasks]
+    return "Plan task dates:\n" + "\n".join(rows)

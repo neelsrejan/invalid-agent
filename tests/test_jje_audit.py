@@ -142,6 +142,43 @@ def test_plan_axis_question_is_answered_from_the_chart_without_groq(monkeypatch)
     assert "Do not state the week's finding" in brief
 
 
+def test_each_week_prompt_stays_under_the_input_cap():
+    from invalid_agent.ui.prompt_budget import PROMPT_TOKEN_CAP, fit_user, prompt_tokens
+    from invalid_agent.ui.week1 import RUBRIC
+    from invalid_agent.ui.week1 import _user_prompt as week1_prompt
+    from invalid_agent.ui.weeks import _rubric
+    from invalid_agent.ui.weeks import _user_prompt
+
+    question = "the investigation plan looks about a 1 month timeline by the axis"
+    measured: dict[int, int] = {}
+    for week, step in enumerate(WEEKS, start=1):
+        view = _view(week)
+        view["revealed"] = False
+        if week == 1:
+            system = RUBRIC
+            user = week1_prompt(question, view["explore"], view)
+        else:
+            system = _rubric(step)
+            user = _user_prompt(question, view["explore"], step, view)
+        measured[week] = prompt_tokens(system, user)
+        assert measured[week] <= PROMPT_TOKEN_CAP
+        assert question in user
+        assert "User:" in user
+        assert "projected share" not in user.casefold()
+    view = _view(4)
+    view["revealed"] = True
+    opened = _user_prompt(question, view["explore"], "closeout", view)
+    measured[5] = prompt_tokens(_rubric("closeout"), opened)
+    assert measured[5] <= PROMPT_TOKEN_CAP
+    huge = "x" * 20000
+    packed = fit_user(RUBRIC, ["Table:\nRoche | 81 | 2249", huge], question)
+    assert prompt_tokens(RUBRIC, packed) <= PROMPT_TOKEN_CAP
+    assert "Roche | 81 | 2249" in packed
+    assert question in packed
+    assert huge not in packed
+    assert all(size <= PROMPT_TOKEN_CAP for size in measured.values()), measured
+
+
 def test_goal_claim_unlocks_and_show_me_logs_the_same_fact():
     expectations = {
         "eda": "Roche, Abbott Labs, and Siemens are over 1%.",

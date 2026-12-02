@@ -106,15 +106,30 @@ def safe_call_reason(exc: BaseException) -> str:
     return name
 
 
+def failure_caption(reason: str) -> str:
+    """The sentence shown when a hosted call does not answer.
+
+    A 413 or 429 is a short busy line. Any other reason is the exception
+    class or the HTTP status, never a response body and never a key.
+    """
+    cleaned = str(reason or "").strip()
+    if not cleaned:
+        return ""
+    if cleaned == "busy":
+        return "The hosted model is busy. This answer is from the page."
+    return f"The hosted model did not return an answer ({cleaned})."
+
+
 class GroqLLM:
     """Hosted free-tier narrator. The key stays in the Authorization header.
 
     Calls are spaced by two seconds across the process, so concurrent
     Streamlit sessions share one clock. A timeout, an empty body, a 429,
-    or a 5xx is tried once more. The error names the exception class or
-    the HTTP status and does not include the response body or the key.
-    reasoning_effort is none so the token budget is not spent on hidden
-    reasoning. A retired model id is replaced before the request.
+    or a 5xx is tried once more. A 413 is not tried again. A 413 or a 429
+    is reported as busy. Any other error names the exception class or the
+    HTTP status and does not include the response body or the key.
+    reasoning_effort is none and the completion budget is 500 tokens.
+    A retired model id is replaced before the request.
     """
 
     name = "groq"
@@ -157,7 +172,7 @@ class GroqLLM:
             "model": self.model,
             "messages": _chat_payload(system, user),
             "temperature": temperature,
-            "max_completion_tokens": 1024,
+            "max_completion_tokens": 500,
             "reasoning_effort": "none",
         }
         return self._content(payload, timeout=timeout)
@@ -180,7 +195,7 @@ class GroqLLM:
             "tools": [{"type": "function", "function": spec} for spec in tools],
             "tool_choice": "auto",
             "temperature": 0,
-            "max_completion_tokens": 1024,
+            "max_completion_tokens": 500,
             "reasoning_effort": "none",
         }
         message_obj = self._message(payload)
@@ -220,7 +235,7 @@ class GroqLLM:
                 {"role": "user", "content": json.dumps({"question": message, "results": results})},
             ],
             "temperature": 0,
-            "max_completion_tokens": 1024,
+            "max_completion_tokens": 500,
             "reasoning_effort": "none",
         }
         return str(self._message(payload).get("content") or "").strip()
@@ -253,7 +268,13 @@ class GroqLLM:
                 last_reason = "TimeoutException"
                 continue
             code = int(getattr(response, "status_code", 0) or 0)
-            if code == 429 or code >= 500:
+            if code == 413:
+                self.last_failure = "busy"
+                raise GroqCallError("busy")
+            if code == 429:
+                last_reason = "busy"
+                continue
+            if code >= 500:
                 last_reason = f"HTTPStatusError {code}"
                 continue
             if code >= 400:

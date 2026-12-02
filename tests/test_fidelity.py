@@ -98,19 +98,27 @@ def test_groq_retry_wait_is_capped_and_the_template_takes_over(monkeypatch):
             response = httpx.Response(429, request=request)
             raise httpx.HTTPStatusError("limited", request=request, response=response)
 
-    monkeypatch.setattr(httpx, "post", lambda *args, **kwargs: _Limited())
+    posts = {"n": 0}
+
+    def always_limited(*args, **kwargs):
+        del args, kwargs
+        posts["n"] += 1
+        return _Limited()
+
+    monkeypatch.setattr(httpx, "post", always_limited)
     monkeypatch.setattr("time.sleep", lambda seconds: sleeps.append(seconds))
     retired = GroqLLM("test-key", "llama-3.1-8b-instant")
     assert retired.model == "qwen/qwen3.8-27b"
-    with pytest.raises(RuntimeError, match="HTTPStatusError 429"):
+    with pytest.raises(RuntimeError, match="^busy$"):
         retired.complete(system="sys", user="user")
+    assert posts["n"] == 2
     assert 60 not in sleeps
 
     scenario = load_scenario(ROOT / "scenarios" / "bad_lot.yaml")
     facts = build_facts(scenario, generate(scenario), rank_hypotheses(generate(scenario), 0.02))
     text, meta = narrate("triage", facts, GroqLLM("test-key", "llama-3.1-8b-instant"))
     assert meta["rewritten"] is True
-    assert meta["error"] == "HTTPStatusError 429"
+    assert meta["error"] == "busy"
     assert "test-key" not in meta["error"]
     assert "Not for clinical use" in text
 
@@ -157,6 +165,40 @@ def test_a_missing_model_fails_once_and_a_timeout_names_the_class(monkeypatch):
         client.complete(system="s", user="u")
     assert posts["n"] == 2
     assert "timed out" not in client.last_failure
+    assert "test-key" not in client.last_failure
+
+
+def test_a_413_is_busy_and_is_not_retried(monkeypatch):
+    import httpx
+
+    from invalid_agent.llm import GroqLLM
+
+    GroqLLM._next_ok = 0.0
+    posts = {"n": 0}
+
+    class _TooLarge:
+        status_code = 413
+        headers: dict[str, str] = {}
+
+        def json(self):
+            return {"error": {"message": "rate_limit_exceeded", "code": "rate_limit_exceeded"}}
+
+        def raise_for_status(self):
+            raise AssertionError("the body must not be raised")
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        del url, headers, json, timeout
+        posts["n"] += 1
+        return _TooLarge()
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    client = GroqLLM("test-key", "qwen/qwen3.8-27b")
+    with pytest.raises(RuntimeError, match="^busy$"):
+        client.complete(system="s", user="u")
+    assert posts["n"] == 1
+    assert client.last_failure == "busy"
+    assert "rate_limit" not in client.last_failure
     assert "test-key" not in client.last_failure
 
 
@@ -243,7 +285,7 @@ def test_groq_paces_retries_and_replaces_an_empty_reply(monkeypatch):
     text = GroqLLM("test-key", "openai/gpt-oss-20b").complete(system="sys", user="user")
     assert text == "The note is ready."
     assert bodies[0]["reasoning_effort"] == "none"
-    assert bodies[0]["max_completion_tokens"] == 1024
+    assert bodies[0]["max_completion_tokens"] == 500
     assert bodies[0]["model"] == "openai/gpt-oss-20b"
     assert "test-key" not in str(bodies)
 

@@ -186,6 +186,22 @@ def test_an_invented_number_before_show_me_does_not_restore_the_finding():
     assert "gets under 1%" not in held["text"]
 
 
+def test_a_busy_model_uses_a_short_caption():
+    class Busy:
+        model = "qwen/qwen3.8-27b"
+
+        def complete(self, **_kwargs):
+            from invalid_agent.llm import GroqCallError
+
+            raise GroqCallError("busy")
+
+    reply = _talk("pareto", "what should I notice about Roche", Busy())
+    assert "The hosted model is busy. This answer is from the page." in reply["text"]
+    assert "413" not in reply["text"]
+    assert "429" not in reply["text"]
+    assert "rate_limit" not in reply["text"]
+
+
 def test_unrevealed_fallback_keeps_the_hidden_numbers_off_the_reply():
     view = _view(2)
     view["revealed"] = False

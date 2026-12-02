@@ -260,12 +260,12 @@ def judge_week(message: str, view: dict[str, Any], client: Any | None, step_id: 
     return _guard(message, facts, step_id, prose, payload, revealed=revealed)
 
 
-def compact_table(facts: dict[str, Any], step_id: str) -> str:
+def compact_table(facts: dict[str, Any], step_id: str, *, revealed: bool = True) -> str:
     if step_id == "pareto":
-        return _pareto_table(facts)
+        return _pareto_table(facts, revealed=revealed)
     if step_id == "responses":
         return _response_table(facts)
-    return _close_table(facts)
+    return _close_table(facts, revealed=revealed)
 
 
 def python_sentence(message: str, facts: dict[str, Any], step_id: str, *, revealed: bool = True) -> str:
@@ -286,7 +286,7 @@ def python_sentence(message: str, facts: dict[str, Any], step_id: str, *, reveal
     return sentence or "The table did not load."
 
 
-def _pareto_table(facts: dict[str, Any]) -> str:
+def _pareto_table(facts: dict[str, Any], *, revealed: bool = True) -> str:
     lines = ["company | code | count | in the set that gets under 1%"]
     for bundle in facts.get("cause_sets") or []:
         chosen = {str(cause["code"]) for cause in bundle.get("causes") or []}
@@ -295,29 +295,34 @@ def _pareto_table(facts: dict[str, Any]) -> str:
             code = str(row["code"])
             mark = "tie" if code in tied else ("yes" if code in chosen else "no")
             lines.append(f"{bundle['name']} | {code} | {int(row['count'])} | {mark}")
-        projected = float(bundle.get("projected") or 0) * 100
-        lines.append(f"{bundle['name']} projected {projected:.2f}%")
+        if revealed:
+            projected = float(bundle.get("projected") or 0) * 100
+            lines.append(f"{bundle['name']} projected {projected:.2f}%")
     return "\n".join(lines)
 
 
 def _response_table(facts: dict[str, Any]) -> str:
-    lines = ["company | code | branch | ticket | note"]
+    lines = ["company | code | count | branch"]
     for issue in facts.get("issues") or []:
         lines.append(
-            f"{issue['company']} | {issue['code']} | {issue['branch']} | {issue['ticket']} | {issue['testimonial']}"
+            f"{issue['company']} | {issue['code']} | {int(issue.get('count') or 0)} | {issue['branch']}"
         )
     return "\n".join(lines)
 
 
-def _close_table(facts: dict[str, Any]) -> str:
-    lines = ["company | causes | share | projected | statement"]
+def _close_table(facts: dict[str, Any], *, revealed: bool = True) -> str:
+    header = "company | causes | share"
+    if revealed:
+        header += " | projected"
+    lines = [header]
     for row in facts.get("closeouts") or []:
         share = float(row["share"]) * 100
-        projected = float(row["projected"]) * 100
         causes = ", ".join(str(code) for code in row.get("causes") or [])
-        lines.append(
-            f"{row['company']} | {causes} | {share:.2f}% | {projected:.2f}% | {row['statement']}"
-        )
+        if revealed:
+            projected = float(row["projected"]) * 100
+            lines.append(f"{row['company']} | {causes} | {share:.2f}% | {projected:.2f}%")
+        else:
+            lines.append(f"{row['company']} | {causes} | {share:.2f}%")
     return "\n".join(lines)
 
 
@@ -573,10 +578,20 @@ def _guard(
 
 
 def _user_prompt(message: str, facts: dict[str, Any], step_id: str, view: dict[str, Any] | None = None) -> str:
-    from invalid_agent.ui.chart_talk import chart_brief
+    from invalid_agent.ui.chart_talk import chart_brief, chart_extra
+    from invalid_agent.ui.prompt_budget import fit_user
 
-    charts = chart_brief(view or {"explore": facts, "story_week": {"pareto": 2, "responses": 3, "closeout": 4}.get(step_id, 1)}, revealed=bool((view or {}).get("revealed")))
-    return f"Table:\n{compact_table(facts, step_id)}\n\n{charts}\n\nUser:\n{message}"
+    payload = view or {"explore": facts, "story_week": {"pareto": 2, "responses": 3, "closeout": 4}.get(step_id, 1)}
+    revealed = bool((view or {}).get("revealed"))
+    return fit_user(
+        _rubric(step_id),
+        [
+            f"Table:\n{compact_table(facts, step_id, revealed=revealed)}",
+            chart_brief(payload, revealed=revealed),
+            chart_extra(payload),
+        ],
+        message,
+    )
 
 
 def _rubric(step_id: str) -> str:
@@ -591,10 +606,9 @@ def _effort(client: Any) -> str:
 
 
 def _failure_note(client: Any) -> str:
-    reason = str(getattr(client, "last_failure", "") or "").strip()
-    if not reason:
-        return ""
-    return f"The hosted model did not return an answer ({reason})."
+    from invalid_agent.llm import failure_caption
+
+    return failure_caption(str(getattr(client, "last_failure", "") or ""))
 
 
 def _copy_failure(client: Any, fallback: Any) -> None:

@@ -182,13 +182,20 @@ def _python(message: str, facts: dict[str, Any], reason: str) -> Week1Verdict:
 
 
 def _user_prompt(message: str, facts: dict[str, Any], view: dict[str, Any] | None = None) -> str:
-    from invalid_agent.ui.chart_talk import chart_brief
+    from invalid_agent.ui.chart_talk import chart_brief, chart_extra
+    from invalid_agent.ui.prompt_budget import fit_user
 
-    brief = chart_brief(
-        view or {"explore": facts, "story_week": 1},
-        revealed=bool((view or {}).get("revealed")),
+    payload = view or {"explore": facts, "story_week": 1}
+    revealed = bool((view or {}).get("revealed"))
+    return fit_user(
+        RUBRIC,
+        [
+            f"Table:\n{compact_table(facts)}",
+            chart_brief(payload, revealed=revealed),
+            chart_extra(payload),
+        ],
+        message,
     )
-    return f"Table:\n{compact_table(facts)}\n\n{brief}\n\nUser:\n{message}"
 
 
 def _effort(client: Any) -> str:
@@ -213,11 +220,10 @@ _GAP_LINE = (
 
 
 def _noted(verdict: Week1Verdict, client: Any) -> Week1Verdict:
-    reason = str(getattr(client, "last_failure", "") or "").strip()
-    if not reason:
-        return verdict
-    note = f"The hosted model did not return an answer ({reason})."
-    if note in verdict.text:
+    from invalid_agent.llm import failure_caption
+
+    note = failure_caption(str(getattr(client, "last_failure", "") or ""))
+    if not note or note in verdict.text:
         return verdict
     return Week1Verdict(f"{verdict.text} {note}", verdict.meets_goal, verdict.reason, verdict.companies)
 
