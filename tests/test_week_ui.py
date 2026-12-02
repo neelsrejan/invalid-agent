@@ -294,28 +294,26 @@ def test_every_case_week_and_step_renders(monkeypatch):
             assert "cannot load" not in visible
             assert f"Week {week} of 4" in visible
             if week == 1 and case_id == "openfda_jje":
-                assert "are over 1%. That is the week-1 finding, not a clearance to proceed." in visible
+                assert "That is the week-1 finding" not in visible
+                assert "Roche, Abbott Labs, and Siemens are over 1%" not in visible
+                assert "Read the table, then press Show me." in visible
                 assert "Proceed. Earlier tasks are done, and no risk is trending up." not in visible
             elif week == 1:
-                assert "Proceed. Earlier tasks are done, and no risk is trending up." in visible
+                assert "does not state the finding until then." in visible
+                assert "Proceed. Earlier tasks are done, and no risk is trending up." not in visible
                 assert "Synthetic rates" not in visible
                 assert "T12" not in visible
                 assert "Download the charter" not in visible
             elif week < 4:
-                if case_id == "openfda_jje":
-                    assert "Lab tests passed" not in visible
-                    assert "were over 1% in week 1" in visible
-                else:
-                    assert "Hold. Lab tests passed, but complaints in the field did not fall" in visible
+                assert "does not state the finding until then." in visible
+                assert "were over 1% in week 1" not in visible
+                assert "Hold. Lab tests passed" not in visible
                 assert "T12" not in visible
                 assert "Download the charter" not in visible
             else:
-                under = "gets under 1%" in visible and "stays over 1%" not in visible
-                if under:
-                    assert "The projected invalid share is under 1%" in visible
-                    assert "Hold. Lab tests passed, but complaints in the field did not fall" not in visible
-                else:
-                    assert "Hold. Lab tests passed, but complaints in the field did not fall" in visible
+                assert "does not state the finding until then." in visible
+                assert "The projected invalid share is under 1%" not in visible
+                assert "Hold. Lab tests passed" not in visible
                 assert "Synthetic rates" not in visible
                 assert "The longest chain is" in visible
                 assert "Download the charter" in visible
@@ -350,7 +348,11 @@ def test_practice_closeout_draws_the_rate_chart_and_the_plan(monkeypatch):
     assert "not a clinical timeline" in visible
     assert "The longest chain is step 1, step 4, step 5, step 6, step 8, step 10." in visible
     assert "Owners by week" in visible
-    assert "Hold. Lab tests passed, but complaints in the field did not fall" in visible
+    assert "does not state the finding until then." in visible
+    assert "Hold. Lab tests passed, but complaints in the field did not fall" not in visible
+    app = _click_key(app, "show-me")
+    revealed = _visible(app)
+    assert "Hold. Lab tests passed, but complaints in the field did not fall" in revealed
     assert "Synthetic rates" not in visible
     assert "SPI " not in visible
     assert all(item.label != "Mermaid source" for item in app.expander)
@@ -710,6 +712,8 @@ def test_sync_plan_banner_names_a_key_and_clears_on_the_next_week(monkeypatch):
         assert not app.exception, app.exception
         assert "NaT" not in _visible(app)
         assert "Press Show me to see this week's finding." in _visible(app)
+        assert "Sync the plan to Jira" not in _visible(app)
+        app = _click_key(app, "show-me")
         app.session_state["jira_busy"] = "plan"
         app.run()
         held = next(item for item in app.button if item.key == "jira-sync-plan")
@@ -821,6 +825,7 @@ def test_show_me_does_not_file_and_resolve_closes_the_session_issue(monkeypatch)
         )
         scenario_id = str(app.session_state.get("scenario_id") or "")
         app.session_state["jira_keys"][f"{scenario_id}:W1-roche"] = "INV-55"
+        app = _click_key(app, "show-me")
         app = _click_key(app, "jira-resolve")
         assert site._by_key("INV-55")["status"] == "Done"
         banner = _success_text(app)
@@ -1109,6 +1114,35 @@ def test_a_real_cap_after_a_create_is_still_named():
     assert "create limit is 150" in text
 
 
+def test_the_finding_and_the_plan_sync_wait_for_show_me(monkeypatch):
+    from test_jira_board import MemorySite
+
+    _fresh_ledger()
+    try:
+        _set_jira(monkeypatch, passcode=None)
+        _patch_jira_transport(monkeypatch, MemorySite())
+        _scenario, _frame, app = _boot(monkeypatch)
+        _set_jira(monkeypatch, passcode=None)
+        app.run()
+        visible = _visible(app)
+        assert "That is the week-1 finding" not in visible
+        assert "Roche, Abbott Labs, and Siemens are over 1%" not in visible
+        assert "Sync the plan to Jira" not in visible
+        assert "jira-sync-plan" not in _button_keys(app)
+        assert "Read the table, then press Show me." in visible
+        app = _click_key(app, "show-me")
+        visible = _visible(app)
+        assert "That is the week-1 finding" in visible
+        plan_at = visible.find("**Summary plan**")
+        if plan_at < 0:
+            plan_at = visible.find("Summary plan")
+        button_at = visible.find("Sync the plan to Jira")
+        assert plan_at >= 0 and button_at > plan_at
+        assert "jira-sync-plan" in _button_keys(app)
+    finally:
+        _fresh_ledger()
+
+
 def test_a_jira_click_shows_the_notice_without_another_interaction(monkeypatch):
     from test_jira_board import MemorySite
 
@@ -1123,6 +1157,7 @@ def test_a_jira_click_shows_the_notice_without_another_interaction(monkeypatch):
         _scenario, _frame, app = _boot(monkeypatch)
         _set_jira(monkeypatch, passcode=None)
         app.run()
+        app = _click_key(app, "show-me")
         app = _click_key(app, "jira-sync-plan")
         warnings = [str(item.value) for item in app.warning]
         assert any(
@@ -1150,6 +1185,7 @@ def test_the_plan_button_is_disabled_while_the_send_runs(monkeypatch):
         _scenario, _frame, app = _boot(monkeypatch)
         _set_jira(monkeypatch, passcode=None)
         app.run()
+        app = _click_key(app, "show-me")
         seen = {"writes": 0, "busy": "", "disabled": None}
 
         def spy(view, scenario, week):
@@ -1199,6 +1235,7 @@ def test_resolve_of_unfiled_tickets_does_not_announce_a_create(monkeypatch):
         app.session_state["jira_plan_keys"] = {}
         app.session_state["jira_activity"] = []
         app.run()
+        app = _click_key(app, "show-me")
         app = _click_key(app, "jira-resolve")
         warnings = " ".join(str(item.value) for item in app.warning)
         assert "were never filed in Jira today because the daily limit was reached" in warnings
@@ -1227,6 +1264,7 @@ def test_connected_plan_sync_uses_the_plan_tasks_expander(monkeypatch):
         _scenario, _frame, app = _boot(monkeypatch)
         _set_jira(monkeypatch, passcode=None)
         app.run()
+        app = _click_key(app, "show-me")
         app = _click_key(app, "jira-sync-plan")
         labels = [str(item.label) for item in app.expander]
         assert "Plan tasks" in labels
@@ -1235,6 +1273,8 @@ def test_connected_plan_sync_uses_the_plan_tasks_expander(monkeypatch):
         app.session_state["story_week"] = 2
         app.run()
         assert "jira-sync-plan" not in _button_keys(app)
+        assert "jira-sync-drafts" not in _button_keys(app)
+        app = _click_key(app, "show-me")
         assert "jira-sync-drafts" in _button_keys(app)
     finally:
         _fresh_ledger()
@@ -1354,6 +1394,7 @@ def test_a_full_sandbox_does_not_show_send_progress(monkeypatch):
         _scenario, _frame, app = _boot(monkeypatch)
         _set_jira(monkeypatch, passcode=None)
         app.run()
+        app = _click_key(app, "show-me")
         app = _click_key(app, "jira-sync-plan")
         assert _success_text(app) == JIRA_PAUSED
         assert "Sending to Jira (" not in _visible(app)
@@ -1373,10 +1414,11 @@ def test_a_list_banner_stays_off_the_ticket_and_survives_show_me(monkeypatch):
         _scenario, _frame, app = _boot(monkeypatch)
         _set_jira(monkeypatch, passcode=None)
         app.run()
+        app = _click_key(app, "show-me")
         app = _click_key(app, "jira-sync-plan")
         banner = _success_text(app)
         assert banner.strip()
-        app = _click_key(app, "show-me")
+        app.run()
         assert _success_text(app) == banner
         app.session_state["jira_notice"] = "Created 2 · Already in Jira 1"
         app.session_state["jira_notice_source"] = "plan"

@@ -1702,8 +1702,8 @@ def _sync_resolution_body(board, view: dict, pace: _JiraPace | None = None) -> N
     _finish_jira(results, "resolve")
 
 
-def _jira_sync_button(view: dict, step_id: str) -> None:
-    if not _jira_configured():
+def _jira_sync_button(view: dict, step_id: str, week: int) -> None:
+    if not _jira_configured() or not _part_done(int(week), step_id):
         return
     if step_id == "pareto" and _jira_click("Sync drafts to Jira", "jira-sync-drafts", "drafts"):
         try:
@@ -2245,7 +2245,7 @@ def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
                 else:
                     st.markdown(f"**{request.get('summary') or ''}**")
                 st.markdown(_say(str(request.get("message") or "")))
-            _jira_sync_button(view, step_id)
+            _jira_sync_button(view, step_id, week)
         return
     if step_id == "responses":
         st.markdown(
@@ -2277,7 +2277,7 @@ def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
                 key=_widget_key(week, step_id, "fishbone", company, code, issue.get("branch")),
             )
         st.markdown('<div id="jira-findings"></div>', unsafe_allow_html=True)
-        _jira_sync_button(view, step_id)
+        _jira_sync_button(view, step_id, week)
         return
     st.markdown(
         "On this page: [Close-out statements](#closeout-statements) · "
@@ -2299,7 +2299,7 @@ def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
             st.markdown(_say(f"**{closeout_card(row)}**"))
             st.markdown(_say(str(row.get("statement") or "")))
     _render_closeout_charts(view, scenario, week)
-    _jira_sync_button(view, step_id)
+    _jira_sync_button(view, step_id, week)
     _offer_deck(view, scenario)
 
 
@@ -2485,8 +2485,29 @@ def _sync_plan(view: dict, scenario: dict, week: int) -> None:
 
 
 def _render_plan_sync(view: dict, scenario: dict, week: int) -> None:
-    if week != 1 or not _jira_write_allowed():
+    """Draw the week-1 plan and its one sync button, only after Show me."""
+    if week != 1 or not _jira_write_allowed() or not _part_done(1, "eda"):
         return
+    with checkout(_SRC):
+        from invalid_agent.nodes.planner import build_plan
+
+    story_week = int(view.get("story_week") or week)
+    top = {
+        "cause": str(view.get("cause") or "no_single_cause"),
+        "level": str(view.get("level") or ""),
+    }
+    plan = build_plan(scenario, top, story_week)
+    tasks = [
+        task
+        for task in (plan.get("tasks") or [])
+        if int(task.get("sim_week") or 0) <= story_week
+    ]
+    st.markdown("**Summary plan**")
+    st.caption("These are the tasks for this week. The button under the list sends them to Jira.")
+    for task in tasks:
+        name = str(task.get("name") or task.get("id") or "").strip()
+        if name:
+            st.markdown(f"- {name}")
     if _jira_click("Sync the plan to Jira", "jira-sync-plan", "plan"):
         try:
             _sync_plan(view, scenario, week)
@@ -2530,6 +2551,9 @@ def _gate_headline(view: dict, plan: dict, risks: list, week: int) -> str:
 
     sentence = plain_gate(go_no_go(plan, risks, int(week)))
     flagged = [str(row.get("name") or "") for row in ((view.get("explore") or {}).get("flagged") or []) if row.get("name")]
+    revealed = _part_done(int(week), GUIDE_STEPS[int(week) - 1].id)
+    if not revealed:
+        return "Read the table, then press Show me. This page does not state the finding until then."
     if int(week) == 1 and flagged:
         if len(flagged) == 1:
             names = flagged[0]
@@ -2659,12 +2683,12 @@ def _render_guided(rows: list[tuple[Path, dict, str]], rules_only: bool) -> None
     st.markdown(week_intro(step.id))
     st.markdown(plain_case_label(str(scenario.get("title") or "")))
     _render_week_gate(view, scenario, week)
-    _render_plan_sync(view, scenario, week)
     _render_carried(week)
     _render_action_items(view, week, step.id)
     _render_audit(view, step.id, scenario, week)
     _render_talk(view, step.id, week, rules_only)
     _render_insights(week)
+    _render_plan_sync(view, scenario, week)
     _render_jira_activity()
     _nav(week, beat, False, view)
 
