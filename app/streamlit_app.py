@@ -166,6 +166,8 @@ def _init_state(ids: list[str]) -> None:
         st.session_state.audience = "customer"
     if not isinstance(st.session_state.get("done_parts"), list):
         st.session_state.done_parts = []
+    if not isinstance(st.session_state.get("shown_parts"), list):
+        st.session_state.shown_parts = []
     if not isinstance(st.session_state.get("jira_keys"), dict):
         st.session_state.jira_keys = {}
     if not isinstance(st.session_state.get("jira_activity"), list):
@@ -198,6 +200,7 @@ def _init_state(ids: list[str]) -> None:
         st.session_state.unlocked_week = 1
         st.session_state.finished = False
         st.session_state.done_parts = []
+        st.session_state.shown_parts = []
         st.session_state.open_items = []
         st.session_state.ask_cache = {}
         st.session_state.insight_serial = 0
@@ -396,6 +399,18 @@ def _mark_done(week: int, beat_id: str) -> None:
 
 def _part_done(week: int, beat_id: str) -> bool:
     return f"{int(week)}:{beat_id}" in st.session_state.done_parts
+
+
+def _mark_shown(week: int, beat_id: str) -> None:
+    """Remember that Show me ran. A typed answer does not set this."""
+    key = f"{int(week)}:{beat_id}"
+    shown = st.session_state.shown_parts
+    if key not in shown:
+        shown.append(key)
+
+
+def _part_shown(week: int, beat_id: str) -> bool:
+    return f"{int(week)}:{beat_id}" in (st.session_state.get("shown_parts") or [])
 
 
 def _fresh_gloss() -> None:
@@ -1702,8 +1717,8 @@ def _sync_resolution_body(board, view: dict, pace: _JiraPace | None = None) -> N
     _finish_jira(results, "resolve")
 
 
-def _jira_sync_button(view: dict, step_id: str) -> None:
-    if not _jira_configured():
+def _jira_sync_button(view: dict, step_id: str, week: int) -> None:
+    if not _jira_configured() or not _part_shown(int(week), step_id):
         return
     if step_id == "pareto" and _jira_click("Sync drafts to Jira", "jira-sync-drafts", "drafts"):
         try:
@@ -1796,7 +1811,7 @@ def _render_jira_activity() -> None:
 
 
 def _render_action_items(view: dict, week: int, step_id: str) -> None:
-    if week != 1 or step_id != "eda" or not _part_done(week, step_id):
+    if week != 1 or step_id != "eda" or not _part_shown(week, step_id):
         return
     _ensure_tickets(_complaint_ticket_rows(view))
     items = [
@@ -1964,6 +1979,7 @@ def _reveal(view: dict, beat_id: str, week: int) -> None:
     body = str(body or "").strip()
     if not body:
         _mark_done(week, beat_id)
+        _mark_shown(week, beat_id)
         return
     existing = next(
         (
@@ -1992,6 +2008,7 @@ def _reveal(view: dict, beat_id: str, week: int) -> None:
         }
         st.session_state.talk_nonce = int(st.session_state.get("talk_nonce") or 0) + 1
     _mark_done(week, beat_id)
+    _mark_shown(week, beat_id)
 
 
 def _log_week_tickets(view: dict, week: int) -> None:
@@ -2168,22 +2185,25 @@ def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
                 use_container_width=True,
                 key=_widget_key(week, step_id, "share"),
             )
-        st.markdown("**Invalid by company exceeding 1% and has enough N**")
-        flagged = facts.get("flagged") or []
-        if flagged:
-            st.dataframe(
-                [
-                    {
-                        "company": row["name"],
-                        "invalid": row["invalid"],
-                        "total": row["total"],
-                        "rate": f"{float(row['share']) * 100:.2f}%",
-                    }
-                    for row in flagged
-                ],
-                use_container_width=True,
-                key=_widget_key(week, step_id, "flagged"),
-            )
+        if not _part_shown(week, step_id):
+            st.caption("Which companies are over 1% stays off this page until Show me.")
+        else:
+            st.markdown("**Invalid by company exceeding 1% and has enough N**")
+            flagged = facts.get("flagged") or []
+            if flagged:
+                st.dataframe(
+                    [
+                        {
+                            "company": row["name"],
+                            "invalid": row["invalid"],
+                            "total": row["total"],
+                            "rate": f"{float(row['share']) * 100:.2f}%",
+                        }
+                        for row in flagged
+                    ],
+                    use_container_width=True,
+                    key=_widget_key(week, step_id, "flagged"),
+                )
         return
     if step_id == "pareto":
         st.markdown("**Which problems show up most**")
@@ -2208,20 +2228,23 @@ def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
                     use_container_width=True,
                     key=_widget_key(week, step_id, "pareto", bundle.get("name")),
                 )
-            tied = bundle.get("tied") or []
-            if tied:
-                note = f"tied at {int(bundle.get('tie_count') or 0)}"
-                causes = " or ".join(f"{code_phrase(str(code))} ({note})" for code in tied)
-            else:
-                causes = ", ".join(
-                    f"{code_phrase(str(cause['code']))} ({int(cause['count'])})" for cause in bundle["causes"]
+            if _part_shown(week, step_id):
+                tied = bundle.get("tied") or []
+                if tied:
+                    note = f"tied at {int(bundle.get('tie_count') or 0)}"
+                    causes = " or ".join(f"{code_phrase(str(code))} ({note})" for code in tied)
+                else:
+                    causes = ", ".join(
+                        f"{code_phrase(str(cause['code']))} ({int(cause['count'])})" for cause in bundle["causes"]
+                    )
+                st.markdown(
+                    _say(
+                        f"Smallest set that gets under 1%: {causes or 'none'}. "
+                        f"Projected share {float(bundle.get('projected') or 0) * 100:.2f}%."
+                    )
                 )
-            st.markdown(
-                _say(
-                    f"Smallest set that gets under 1%: {causes or 'none'}. "
-                    f"Projected share {float(bundle.get('projected') or 0) * 100:.2f}%."
-                )
-            )
+        if not _part_shown(week, step_id):
+            st.caption("The smallest set and the projected share stay off this page until Show me.")
         codes = []
         for bundle in facts.get("cause_sets") or []:
             for row in list(bundle.get("pareto") or []) + list(bundle.get("causes") or []):
@@ -2231,7 +2254,7 @@ def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
         if codes:
             st.caption(_say("Problem types on this chart: " + ", ".join(code_phrase(code) for code in codes) + "."))
         requests = list(facts.get("requests") or [])
-        if requests:
+        if requests and _part_shown(week, step_id):
             _ensure_tickets(_complaint_ticket_rows(view))
             st.subheader("Draft requests to manufacturers (from the independent data reviewer, not sent)")
             st.markdown(
@@ -2245,7 +2268,7 @@ def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
                 else:
                     st.markdown(f"**{request.get('summary') or ''}**")
                 st.markdown(_say(str(request.get("message") or "")))
-            _jira_sync_button(view, step_id)
+            _jira_sync_button(view, step_id, week)
         return
     if step_id == "responses":
         st.markdown(
@@ -2258,12 +2281,13 @@ def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
             "Note: each note is simulated and was not sent. "
             "The fishbone (possible causes sorted into groups) marks the branch the note points at."
         )
-        if facts.get("issues"):
+        shown = _part_shown(week, step_id)
+        if facts.get("issues") and shown:
             _ensure_tickets(_issue_ticket_rows(view))
         for issue in facts.get("issues") or []:
             company = str(issue.get("company") or "")
             code = str(issue.get("code") or "")
-            item = _find_ticket(2, company, code)
+            item = _find_ticket(2, company, code) if shown else None
             if item:
                 _show_ticket_link(item, key=f"ticket-issue-{item['id']}")
             else:
@@ -2277,7 +2301,7 @@ def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
                 key=_widget_key(week, step_id, "fishbone", company, code, issue.get("branch")),
             )
         st.markdown('<div id="jira-findings"></div>', unsafe_allow_html=True)
-        _jira_sync_button(view, step_id)
+        _jira_sync_button(view, step_id, week)
         return
     st.markdown(
         "On this page: [Close-out statements](#closeout-statements) · "
@@ -2292,14 +2316,17 @@ def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
     for line in view.get("quality_lines") or []:
         st.markdown(_say(str(line)))
     rows = list(facts.get("closeouts") or [])
-    if not rows:
+    if not _part_shown(week, step_id):
+        st.caption("Each company's projected share stays off this page until Show me.")
+    elif not rows:
         st.markdown("No close-out is available for this case.")
-    for row in rows:
-        with st.container(border=True):
-            st.markdown(_say(f"**{closeout_card(row)}**"))
-            st.markdown(_say(str(row.get("statement") or "")))
+    else:
+        for row in rows:
+            with st.container(border=True):
+                st.markdown(_say(f"**{closeout_card(row)}**"))
+                st.markdown(_say(str(row.get("statement") or "")))
     _render_closeout_charts(view, scenario, week)
-    _jira_sync_button(view, step_id)
+    _jira_sync_button(view, step_id, week)
     _offer_deck(view, scenario)
 
 
@@ -2325,9 +2352,10 @@ def _nav(week: int, beat: int, finished: bool, view: dict) -> None:
         if finished:
             return
         ready = _part_done(week, step.id)
-        if not ready:
+        shown = _part_shown(week, step.id)
+        if not shown:
             st.caption("Press Show me to see this week's finding.")
-        if st.button("Show me", key="show-me", type="primary" if not ready else "secondary", disabled=ready):
+        if st.button("Show me", key="show-me", type="primary" if not shown else "secondary", disabled=shown):
             _reveal(view, step.id, week)
             st.rerun()
         if week >= 4:
@@ -2484,9 +2512,22 @@ def _sync_plan(view: dict, scenario: dict, week: int) -> None:
     pace.close(str(st.session_state.get("jira_notice") or ""))
 
 
-def _render_plan_sync(view: dict, scenario: dict, week: int) -> None:
-    if week != 1 or not _jira_write_allowed():
+def _render_plan_sync(view: dict, scenario: dict, week: int, plan: dict | None) -> None:
+    """Draw the week-1 plan and its one sync button, only after Show me."""
+    if week != 1 or plan is None or not _jira_write_allowed() or not _part_shown(1, "eda"):
         return
+    story_week = int(view.get("story_week") or week)
+    tasks = [
+        task
+        for task in (plan.get("tasks") or [])
+        if int(task.get("sim_week") or 0) <= story_week
+    ]
+    st.markdown("**Summary plan**")
+    st.caption("These are the tasks for this week. The button under the list sends them to Jira.")
+    for task in tasks:
+        name = str(task.get("name") or task.get("id") or "").strip()
+        if name:
+            st.markdown(f"- {name}")
     if _jira_click("Sync the plan to Jira", "jira-sync-plan", "plan"):
         try:
             _sync_plan(view, scenario, week)
@@ -2522,8 +2563,22 @@ def _refresh_plan_status(*, force: bool = False) -> None:
     st.session_state.jira_status_at = time.time()
 
 
+def _story_plan(view: dict, scenario: dict, week: int):
+    with checkout(_SRC):
+        from invalid_agent.nodes.planner import build_plan, build_risks
+
+    story_week = int(view.get("story_week") or week)
+    top = {
+        "cause": str(view.get("cause") or "no_single_cause"),
+        "level": str(view.get("level") or ""),
+    }
+    return build_plan(scenario, top, story_week), build_risks(top, story_week)
+
+
 def _gate_headline(view: dict, plan: dict, risks: list, week: int) -> str:
     """Week 4 follows the projected share. Earlier weeks keep the plan gate."""
+    if not _part_shown(int(week), GUIDE_STEPS[int(week) - 1].id):
+        return "Read the table, then press Show me. This page does not state the finding until then."
     with checkout(_SRC):
         from invalid_agent.artifacts.controls import go_no_go
         from invalid_agent.ui.chrome import plain_gate
@@ -2564,21 +2619,12 @@ def _gate_headline(view: dict, plan: dict, risks: list, week: int) -> str:
     )
 
 
-def _render_week_gate(view: dict, scenario: dict, week: int) -> None:
-    with checkout(_SRC):
-        from invalid_agent.artifacts.controls import go_no_go
-        from invalid_agent.nodes.planner import build_plan, build_risks
-
+def _render_week_gate(view: dict, scenario: dict, week: int, plan: dict | None, risks: list | None) -> None:
+    del scenario
     story_week = int(view.get("story_week") or week)
-    top = {
-        "cause": str(view.get("cause") or "no_single_cause"),
-        "level": str(view.get("level") or ""),
-    }
-    plan = build_plan(scenario, top, story_week)
-    risks = build_risks(top, story_week)
-    with checkout(_SRC):
-        from invalid_agent.ui.chrome import plain_gate
-
+    if plan is None or risks is None:
+        st.caption("Read the table, then press Show me. This page does not state the finding until then.")
+        return
     st.caption(_gate_headline(view, plan, risks, story_week))
 
 
@@ -2631,6 +2677,7 @@ def _render_guided(rows: list[tuple[Path, dict, str]], rules_only: bool) -> None
             st.session_state.beat = 0
             st.session_state.finished = False
             st.session_state.done_parts = []
+            st.session_state.shown_parts = []
             st.session_state.open_items = []
             st.session_state.ask_cache = {}
             st.session_state.insight_serial = 0
@@ -2658,13 +2705,16 @@ def _render_guided(rows: list[tuple[Path, dict, str]], rules_only: bool) -> None
     st.subheader(f"{progress_label(week, 0)} — {step.title}")
     st.markdown(week_intro(step.id))
     st.markdown(plain_case_label(str(scenario.get("title") or "")))
-    _render_week_gate(view, scenario, week)
-    _render_plan_sync(view, scenario, week)
+    plan, risks = (None, None)
+    if _part_shown(week, step.id):
+        plan, risks = _story_plan(view, scenario, week)
+    _render_week_gate(view, scenario, week, plan, risks)
     _render_carried(week)
     _render_action_items(view, week, step.id)
     _render_audit(view, step.id, scenario, week)
     _render_talk(view, step.id, week, rules_only)
     _render_insights(week)
+    _render_plan_sync(view, scenario, week, plan)
     _render_jira_activity()
     _nav(week, beat, False, view)
 
