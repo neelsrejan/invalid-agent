@@ -54,7 +54,7 @@ def test_week_two_paraphrases_unlock_and_the_wrong_set_stays_locked():
     assert reply["confirmed"] is True
     assert reply["text"] == prose
     assert client.calls[0]["temperature"] == 0
-    assert client.calls[0]["timeout"] == 15
+    assert client.calls[0]["timeout"] == 30
     assert "INV-MECH" in client.calls[0]["user"]
     either = _talk(
         "pareto",
@@ -158,11 +158,64 @@ def test_a_question_does_not_unlock_and_an_invented_number_is_replaced():
     assert "Roche gets under 1%" in invented["text"]
 
 
+def test_an_invented_number_before_show_me_does_not_restore_the_finding():
+    view = _view(2)
+    view["revealed"] = False
+    reply = respond(
+        "Roche needs INV-MECH.",
+        view,
+        "pareto",
+        ticket_key="Your ticket 1",
+        flag_key="Flag 1",
+        tool_client=_Recorder(_model("Projected share 9.99%.", True)),
+    )
+    assert reply["confirmed"] is False
+    assert "9.99" not in reply["text"]
+    assert "projected share" not in reply["text"]
+    close = _view(4)
+    close["revealed"] = False
+    held = respond(
+        "the cards look done",
+        close,
+        "closeout",
+        ticket_key="Your ticket 1",
+        flag_key="Flag 1",
+        tool_client=_Recorder(_model("Roche falls to 9.99%.", True)),
+    )
+    assert "9.99" not in held["text"]
+    assert "gets under 1%" not in held["text"]
+
+
+def test_unrevealed_fallback_keeps_the_hidden_numbers_off_the_reply():
+    view = _view(2)
+    view["revealed"] = False
+    reply = respond(
+        "Roche needs INV-MECH and INV-NOR.",
+        view,
+        "pareto",
+        ticket_key="Your ticket 1",
+        flag_key="Flag 1",
+    )
+    assert "mechanical problem 53" in reply["text"]
+    assert "projected share" not in reply["text"]
+    close = _view(4)
+    close["revealed"] = False
+    held = respond(
+        "the projection looks fine",
+        close,
+        "closeout",
+        ticket_key="Your ticket 1",
+        flag_key="Flag 1",
+    )
+    assert "until Show me" in held["text"]
+    assert "gets under 1%" not in held["text"]
+
+
 def test_missing_model_answers_from_python(monkeypatch):
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     reply = _talk("pareto", "Roche needs INV-MECH and INV-NOR, Abbott Labs needs INV-MECH, and Siemens needs INV-MECH and INV-USR.")
     assert reply["confirmed"] is False
-    assert "INV-MECH" in reply["text"]
+    assert "mechanical problem 53" in reply["text"]
     for banned in BANNED:
         assert banned not in reply["text"]
     counted = _talk("responses", "how many complaints are in the dataset")

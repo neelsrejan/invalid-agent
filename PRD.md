@@ -152,7 +152,7 @@ The generator can inject one of:
 ## 11. Non-functional requirements
 
 - Runs on a 32 GB laptop with no GPU. The local model, when used, is Ollama `llama3.1:8b` (Meta Llama 3.1 8B). `LLM_MODEL` is the only model setting. Gemma 3 (`gemma3`) and Phi-4 (`phi4`) are drop-in alternatives.
-- Hosted demo target is Streamlit Community Cloud plus Neon (free Postgres) and Groq's free tier (`openai/gpt-oss-20b`). Cloud has no Ollama. CI stays deterministic. `llama3.2:1b` is the suggested small Ollama tag for a laptop (`LLM_MODEL=llama3.2:1b`).
+- Hosted demo target is Streamlit Community Cloud plus Neon (free Postgres) and Groq's free tier (`qwen/qwen3.8-27b`). Cloud has no Ollama. CI stays deterministic. `llama3.2:1b` is the suggested small Ollama tag for a laptop (`LLM_MODEL=llama3.2:1b`).
 - No secret in the repo. `.env.example` has empty values.
 - CI is GitHub Actions, offline, Python 3.11 and 3.12.
 
@@ -174,7 +174,7 @@ None. This is a local simulation. The eval report is the only scorecard.
 
 1. Create the Jira Cloud Free site and, when he wants live sync, an API token in the environment. The repo runs without it.
 2. Sign in to Streamlit Community Cloud with GitHub and pick `streamlit_app.py`. Secrets are listed in the README owner checklist (Neon read-only URL, Groq, Jira). The page does not call openFDA.
-3. Install Ollama and pull `llama3.1:8b` for the laptop path. For a smaller local tag, set `LLM_MODEL=llama3.2:1b`. The hosted narrator is Groq `openai/gpt-oss-20b`, not Ollama.
+3. Install Ollama and pull `llama3.1:8b` for the laptop path. For a smaller local tag, set `LLM_MODEL=llama3.2:1b`. The hosted narrator is Groq `qwen/qwen3.8-27b`, not Ollama.
 4. Sanity-check the root-cause list and the weekly injections against his QC experience before he quotes the eval numbers.
 
 ## 15. Close-out

@@ -14,7 +14,7 @@ _CODE = re.compile(r"\binv-[a-z]+\b", re.I)
 _PCT = re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|percent)", re.I)
 _N_OF_M = re.compile(r"(\d[\d,]*)\s*(?:of|/|out of)\s*(\d[\d,]*)", re.I)
 _NOT = re.compile(r"n't|\b(?:not|no|neither)\b|(?<!inv-)\bnor\b", re.I)
-_COMPLETE_TIMEOUT = 15.0
+_COMPLETE_TIMEOUT = 30.0
 
 _PARETO_RUBRIC = (
     "You answer from the table only. Python already computed every count. "
@@ -235,7 +235,7 @@ def _drop_hedges(text: str) -> str:
 def judge_week(message: str, view: dict[str, Any], client: Any | None, step_id: str) -> WeekVerdict:
     facts = view.get("explore") or {}
     if step_id not in {"pareto", "responses", "closeout"}:
-        return _python(message, facts, step_id, "no week")
+        return _python(message, facts, step_id, "no week", revealed=bool(view.get("revealed", True)))
     canned = chip_reply(message, facts, step_id)
     if canned:
         return WeekVerdict(canned, False, "chip", ())
@@ -243,19 +243,21 @@ def judge_week(message: str, view: dict[str, Any], client: Any | None, step_id: 
     if direct:
         return WeekVerdict(direct, False, "question", ())
     if client is None:
-        return _python(message, facts, step_id, "no model")
-    raw = _complete(client, message, facts, step_id)
+        return _python(message, facts, step_id, "no model", revealed=bool(view.get("revealed", True)))
+    raw = _complete(client, message, facts, step_id, view)
     if raw is None:
         fallback = _fallback_client(client)
         if fallback is not None:
-            raw = _complete(fallback, message, facts, step_id)
+            raw = _complete(fallback, message, facts, step_id, view)
+            _copy_failure(client, fallback)
+    revealed = bool(view.get("revealed", True))
     if not raw:
-        return _python(message, facts, step_id, "model down")
+        return _with_failure(_python(message, facts, step_id, "model down", revealed=revealed), client)
     parsed = _parse(raw)
     if parsed is None:
-        return _python(message, facts, step_id, "unparsed")
+        return _with_failure(_python(message, facts, step_id, "unparsed", revealed=revealed), client)
     prose, payload = parsed
-    return _guard(message, facts, step_id, prose, payload)
+    return _guard(message, facts, step_id, prose, payload, revealed=revealed)
 
 
 def compact_table(facts: dict[str, Any], step_id: str) -> str:
@@ -266,7 +268,7 @@ def compact_table(facts: dict[str, Any], step_id: str) -> str:
     return _close_table(facts)
 
 
-def python_sentence(message: str, facts: dict[str, Any], step_id: str) -> str:
+def python_sentence(message: str, facts: dict[str, Any], step_id: str, *, revealed: bool = True) -> str:
     if not str(message or "").strip():
         return "Type a question, or type what you think the screen is saying."
     from invalid_agent.ui.explore import match_intent, threshold_sentence, total_answer
@@ -276,7 +278,11 @@ def python_sentence(message: str, facts: dict[str, Any], step_id: str) -> str:
         return total_answer(facts)
     if intent == "threshold" and facts.get("companies"):
         return threshold_sentence(facts)
+    if not revealed and step_id == "closeout":
+        return "The close-out finding stays off this page until Show me."
     _finding, sentence = show_me_fact({"explore": facts}, step_id)
+    if not revealed and step_id == "pareto":
+        sentence = re.sub(r", projected share [0-9.]+%", "", sentence)
     return sentence or "The table did not load."
 
 
@@ -315,8 +321,15 @@ def _close_table(facts: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _python(message: str, facts: dict[str, Any], step_id: str, reason: str) -> WeekVerdict:
-    return WeekVerdict(python_sentence(message, facts, step_id), False, reason, ())
+def _python(
+    message: str,
+    facts: dict[str, Any],
+    step_id: str,
+    reason: str,
+    *,
+    revealed: bool = True,
+) -> WeekVerdict:
+    return WeekVerdict(python_sentence(message, facts, step_id, revealed=revealed), False, reason, ())
 
 
 def _rows(facts: dict[str, Any]) -> list[dict[str, Any]]:
@@ -533,13 +546,15 @@ def _guard(
     step_id: str,
     prose: str,
     payload: dict[str, Any],
+    *,
+    revealed: bool = True,
 ) -> WeekVerdict:
     meets = payload.get("meets_goal") is True or str(payload.get("meets_goal")).strip().casefold() == "true"
     reason = str(payload.get("reason") or "").strip()
     if not _numbers_ok(prose, facts):
-        return WeekVerdict(python_sentence(message, facts, step_id), False, "invented number", ())
+        return WeekVerdict(python_sentence(message, facts, step_id, revealed=revealed), False, "invented number", ())
     if not meets:
-        plain = _drop_hedges(prose) or python_sentence(message, facts, step_id)
+        plain = _drop_hedges(prose) or python_sentence(message, facts, step_id, revealed=revealed)
         return WeekVerdict(plain, False, reason, ())
     rows = _rows(facts)
     stamped = _stamp(message, _known_codes(facts))
@@ -557,8 +572,11 @@ def _guard(
     return WeekVerdict(prose, True, reason, tuple(str(row["name"]) for row in rows if str(row["name"]) in runs))
 
 
-def _user_prompt(message: str, facts: dict[str, Any], step_id: str) -> str:
-    return f"Table:\n{compact_table(facts, step_id)}\n\nUser:\n{message}"
+def _user_prompt(message: str, facts: dict[str, Any], step_id: str, view: dict[str, Any] | None = None) -> str:
+    from invalid_agent.ui.chart_talk import chart_brief
+
+    charts = chart_brief(view or {"explore": facts, "story_week": {"pareto": 2, "responses": 3, "closeout": 4}.get(step_id, 1)}, revealed=bool((view or {}).get("revealed")))
+    return f"Table:\n{compact_table(facts, step_id)}\n\n{charts}\n\nUser:\n{message}"
 
 
 def _rubric(step_id: str) -> str:
@@ -572,16 +590,45 @@ def _effort(client: Any) -> str:
     return "none"
 
 
-def _complete(client: Any, message: str, facts: dict[str, Any], step_id: str) -> str | None:
+def _failure_note(client: Any) -> str:
+    reason = str(getattr(client, "last_failure", "") or "").strip()
+    if not reason:
+        return ""
+    return f"The hosted model did not return an answer ({reason})."
+
+
+def _copy_failure(client: Any, fallback: Any) -> None:
+    reason = str(getattr(fallback, "last_failure", "") or "").strip()
+    if reason and not str(getattr(client, "last_failure", "") or "").strip():
+        try:
+            client.last_failure = reason
+        except Exception:
+            return
+
+
+def _with_failure(verdict: WeekVerdict, client: Any) -> WeekVerdict:
+    note = _failure_note(client)
+    if not note or note in verdict.text:
+        return verdict
+    return WeekVerdict(f"{verdict.text} {note}", verdict.meets_goal, verdict.reason, verdict.companies)
+
+
+def _complete(client: Any, message: str, facts: dict[str, Any], step_id: str, view: dict[str, Any] | None = None) -> str | None:
+    from invalid_agent.llm import safe_call_reason
+
     try:
         text = client.complete(
             system=_rubric(step_id),
-            user=_user_prompt(message, facts, step_id),
+            user=_user_prompt(message, facts, step_id, view),
             temperature=0,
             reasoning_effort=_effort(client),
             timeout=_COMPLETE_TIMEOUT,
         )
-    except Exception:
+    except Exception as exc:
+        try:
+            client.last_failure = safe_call_reason(exc)
+        except Exception:
+            pass
         return None
     return str(text or "")
 

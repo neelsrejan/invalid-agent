@@ -268,7 +268,7 @@ def _page_chrome(banner: str) -> None:
     )
 
 
-_VIEW_SCHEMA = 5
+_VIEW_SCHEMA = 6
 
 
 @st.cache_data(show_spinner=False)
@@ -316,9 +316,11 @@ def _talk_client(beat_id: str, rules_only: bool) -> ToolCaller | None:
 def _apply_talk(message: str, view: dict, beat_id: str, week: int, rules_only: bool) -> None:
     ticket_key = f"Your ticket {int(st.session_state.insight_serial) + 1}"
     flag_key = f"Flag {int(st.session_state.flag_serial) + 1}"
+    asked = dict(view)
+    asked["revealed"] = _part_shown(week, beat_id)
     reply = respond(
         message,
-        view,
+        asked,
         beat_id,
         ticket_key=ticket_key,
         flag_key=flag_key,
@@ -665,26 +667,12 @@ def _jira_write_allowed() -> bool:
 
 
 def _jira_is_owner() -> bool:
-    return bool(st.session_state.get("jira_write_unlocked"))
+    """The page has no owner mark. Every browser session is a visitor."""
+    return False
 
 
 def _jira_configured() -> bool:
     return _jira_write_allowed()
-
-
-def _unlock_jira_writes() -> None:
-    with checkout(_SRC):
-        from invalid_agent.integrations.jira import owner_passcode_matches
-
-    settings = load_settings()
-    expected = str(settings.jira_owner_passcode or "")
-    entered = str(st.session_state.get("jira-owner-passcode") or "")
-    if owner_passcode_matches(entered, expected):
-        st.session_state.jira_write_unlocked = True
-        _remember_notice("", "passcode")
-        return
-    st.session_state.jira_write_unlocked = False
-    _remember_notice("That passcode did not match. This session stays a visitor.", "passcode")
 
 
 def _ledger_for(day: str):
@@ -701,15 +689,32 @@ def _jira_board():
     settings = load_settings()
     if not settings.jira_enabled:
         return None
-    owner = _jira_is_owner()
     return TicketBoard(
         settings,
-        owner=owner,
-        visitor=not owner,
+        owner=False,
+        visitor=True,
         session_id=str(st.session_state.get("jira_session_id") or ""),
         session_writes=int(st.session_state.get("jira_writes") or 0),
         ledger=_ledger_for(utc_day()),
     )
+
+
+def _jira_board_href() -> str:
+    """The INV Kanban board, not an issue page."""
+    settings = load_settings()
+    site = str(settings.jira_base_url or "").strip().rstrip("/")
+    project = str(getattr(settings, "jira_project_key", "") or "INV").strip() or "INV"
+    if not site:
+        return ""
+    return f"{site}/jira/software/c/projects/{project}/boards"
+
+
+def _jira_key_link(key: str, url: str = "") -> str:
+    text = str(key or "").strip()
+    href = _jira_board_href() or str(url or "").strip()
+    if text and href:
+        return f"[{text}]({href})"
+    return text or href
 
 
 def _save_writes(board) -> None:
@@ -1054,6 +1059,64 @@ def _notice_from_results(
     return summary, links
 
 
+def _delete_run_issues() -> str:
+    """Delete only the issues this run created. A second call deletes nothing new."""
+    keys = _session_created_keys()
+    if not keys:
+        return "No Jira issues were created in this run."
+    board = _jira_board()
+    if board is None:
+        return "Jira is not connected, so nothing was deleted."
+    epics = {
+        str(row.get("key") or "")
+        for row in (st.session_state.get("jira_activity") or [])
+        if row.get("epic")
+    }
+    ordered = [key for key in keys if key not in epics] + [key for key in keys if key in epics]
+    removed = 0
+    failed = 0
+    removed_keys: list[str] = []
+    try:
+        for key in ordered:
+            result = board.delete_issue(key)
+            action = str(result.get("action") or "")
+            error = str(result.get("error") or "")
+            detail = str(result.get("detail") or "")
+            lowered = f"{error} {detail}".casefold()
+            if result.get("ok") and action in {"deleted", "already"}:
+                removed += 1
+                removed_keys.append(key)
+            elif any(mark in lowered for mark in ("404", "not found", "keyerror", "missing ")):
+                removed += 1
+                removed_keys.append(key)
+            else:
+                failed += 1
+    finally:
+        _save_writes(board)
+    gone = set(removed_keys)
+    if failed == 0:
+        for item in st.session_state.open_items:
+            if item.get("kind") in {"ticket", "flag"}:
+                item["status"] = "done"
+        st.session_state.jira_still_open = []
+    else:
+        saved = dict(st.session_state.get("jira_keys") or {})
+        for item in st.session_state.open_items:
+            if item.get("kind") not in {"ticket", "flag"}:
+                continue
+            key = str(saved.get(_jira_cache_id(str(item.get("id") or ""))) or "")
+            if key and key in gone:
+                item["status"] = "done"
+        st.session_state.jira_still_open = [
+            key for key in (st.session_state.get("jira_still_open") or []) if str(key) not in gone
+        ]
+    noun = "issue" if removed == 1 else "issues"
+    text = f"Removed {removed} Jira {noun} from this run."
+    if failed:
+        text = f"{text} {failed} could not be deleted."
+    return text
+
+
 def _session_created_keys() -> list[str]:
     """Keys this session actually created, in the same order as the activity log."""
     seen: list[str] = []
@@ -1236,10 +1299,9 @@ def _show_jira_banner(source: str) -> None:
     links = list(st.session_state.get("jira_notice_links") or [])
     if not links:
         return
-    lines = [f"[{key}]({url})" if url else str(key) for key, url in links]
+    lines = [_jira_key_link(key, url) for key, url in links]
     label = {"resolve": "Tickets closed", "plan": "Plan tasks"}.get(source, "Tickets in Jira")
-    with st.expander(label):
-        st.markdown(", ".join(lines))
+    st.markdown(f"**{label}.** " + ", ".join(lines))
 
 
 def _show_ticket_banner(ticket_id: str) -> None:
@@ -1260,7 +1322,7 @@ def _show_ticket_banner(ticket_id: str) -> None:
     links = list(notice.get("links") or [])
     if not links:
         return
-    lines = [f"[{key}]({url})" if url else str(key) for key, url in links]
+    lines = [_jira_key_link(key, url) for key, url in links]
     st.markdown(", ".join(lines))
 
 
@@ -1308,8 +1370,8 @@ def _record_jira(result: dict, phrase: str) -> str:
     if not result.get("ok"):
         return "Jira was not updated. The ticket stays in the app."
     if result.get("action") in {"skipped", "reused", "already"}:
-        if key and url:
-            return f"Jira already up to date: [{key}]({url})"
+        if key:
+            return f"Jira already up to date: {_jira_key_link(key, url)}"
         return "Jira already up to date."
     if key:
         action = str(result.get("action") or "")
@@ -1319,7 +1381,12 @@ def _record_jira(result: dict, phrase: str) -> str:
         activity = st.session_state.jira_activity
         if row not in activity:
             activity.append(row)
-        return f"Jira updated: [{key}]({url}) {phrase}"
+        epic = str(result.get("epic_key") or "")
+        if epic and epic != key and phrase in {"filed", "created"}:
+            epic_row = {"key": epic, "action": "filed", "url": _jira_board_href(), "epic": True}
+            if not any(str(item.get("key") or "") == epic for item in activity):
+                activity.append(epic_row)
+        return f"Jira updated: {_jira_key_link(key, url)} {phrase}"
     return "Jira was not updated. The ticket stays in the app."
 
 
@@ -1757,14 +1824,6 @@ def _render_jira_activity() -> None:
         from invalid_agent.ui.chrome import SANDBOX_CAPTION
 
     st.caption(SANDBOX_CAPTION)
-    settings = load_settings()
-    if str(settings.jira_owner_passcode or "") and not _jira_is_owner():
-        with st.expander("Mark this browser as the owner (optional)"):
-            st.caption("A visitor can still file tickets. The owner mark keeps those tickets out of the weekly cleanup.")
-            st.text_input("Owner passcode", type="password", key="jira-owner-passcode")
-            if st.button("Use owner session", key="jira-unlock", disabled=bool(st.session_state.get("jira_busy"))):
-                _unlock_jira_writes()
-                st.rerun()
     _show_jira_banner("passcode")
     statuses = dict(st.session_state.get("jira_plan_status") or {})
     if st.session_state.get("jira_status_error"):
@@ -1807,9 +1866,12 @@ def _render_jira_activity() -> None:
     if rows and not st.session_state.get("finished"):
         filed = len(_session_created_keys())
         st.markdown(f"**Jira activity.** This session sent {len(rows)} updates. {filed} were new tickets.")
-        with st.expander("Technical log"):
-            for row in rows:
-                st.markdown(f"- {row.get('action') or 'updated'}: [{row.get('key')}]({row.get('url')})")
+        st.markdown("**Technical log**")
+        for row in rows:
+            st.markdown(
+                f"- {row.get('action') or 'updated'}: "
+                f"{_jira_key_link(str(row.get('key') or ''), str(row.get('url') or ''))}"
+            )
 
 
 def _render_action_items(view: dict, week: int, step_id: str) -> None:
@@ -1854,10 +1916,12 @@ def _render_carried(week: int) -> None:
         for item in carried
         if known.get(str(saved.get(_jira_cache_id(str(item.get("id") or ""))) or "")) != "Done"
     ]
+    ours = set(_session_created_keys())
+    ours.update(str(key) for key in (st.session_state.get("jira_plan_keys") or {}).values() if key)
     still = [
         key
         for key in (st.session_state.get("jira_still_open") or [])
-        if str(key).strip() and known.get(str(key)) != "Done"
+        if str(key).strip() and str(key) in ours and known.get(str(key)) != "Done"
     ]
     if not carried and not still:
         return
@@ -2066,7 +2130,6 @@ def _render_closeout_charts(view: dict, scenario: dict, week: int) -> None:
         from invalid_agent.integrations.agile import (
             burndown_csv,
             burndown_from_statuses,
-            burndown_png,
             burndown_rows,
             overlay_jira,
         )
@@ -2101,14 +2164,14 @@ def _render_closeout_charts(view: dict, scenario: dict, week: int) -> None:
     )
     st.markdown(swimlane_markdown(plan, story_week, full_names=True))
     st.markdown('<div id="closeout-downloads"></div>', unsafe_allow_html=True)
-    for label, filename, mime, payload in downloads(plan, risks, story_week, history):
-        st.download_button(
-            label,
-            data=payload,
-            file_name=filename,
-            mime=mime,
-            key=_widget_key(week, "closeout", filename),
-        )
+    st.markdown("**Project files**")
+    for _label, filename, _mime, payload in downloads(plan, risks, story_week, history):
+        text = payload.decode("utf-8", errors="replace") if isinstance(payload, bytes) else str(payload)
+        st.markdown(f"**{filename}**")
+        if filename.endswith(".md"):
+            st.markdown(text)
+        else:
+            st.code(text, language="xml" if filename.endswith(".xml") else None)
     rows = burndown_rows([(cursor, item) for cursor, item, _risks in history])
     statuses = dict(st.session_state.get("jira_plan_status") or {})
     rows = overlay_jira(rows, burndown_from_statuses(plan, statuses, story_week))
@@ -2130,20 +2193,17 @@ def _render_closeout_charts(view: dict, scenario: dict, week: int) -> None:
             "Tickets still to do are listed separately. Nothing here has been read from Jira."
         )
     st.caption(chart_line)
-    st.download_button(
-        "Download the progress chart",
-        data=burndown_csv(rows),
-        file_name="burndown.csv",
-        mime="text/csv",
-        key=_widget_key(week, "closeout", "burndown-csv"),
-    )
-    st.download_button(
-        "Download the progress chart image",
-        data=burndown_png(rows),
-        file_name="burndown.png",
-        mime="image/png",
-        key=_widget_key(week, "closeout", "burndown-png"),
-    )
+    st.markdown("**burndown.csv**")
+    st.code(burndown_csv(rows), language=None)
+
+
+def _company_order(name: str) -> tuple[int, str]:
+    """Roche, then Abbott, then Siemens, then any other company by name."""
+    folded = str(name or "").casefold()
+    for index, token in enumerate(("roche", "abbott", "siemens")):
+        if token in folded:
+            return (index, folded)
+    return (3, folded)
 
 
 def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
@@ -2182,6 +2242,7 @@ def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
                 use_container_width=True,
                 key=_widget_key(week, step_id, "companies"),
             )
+            st.subheader("All companies")
             st.plotly_chart(
                 company_share_figure(companies),
                 use_container_width=True,
@@ -2214,8 +2275,12 @@ def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
             "The smallest set at the top is enough to bring the company under 1%. "
             "A tie means any one of those types."
         )
-        for bundle in facts.get("cause_sets") or []:
-            st.markdown(_say(f"**{bundle['name']}**"))
+        bundles = sorted(
+            list(facts.get("cause_sets") or []),
+            key=lambda bundle: _company_order(str(bundle.get("name") or "")),
+        )
+        for bundle in bundles:
+            st.subheader(str(bundle["name"]))
             chart_rows = [
                 {
                     **row,
@@ -2286,28 +2351,33 @@ def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
         shown = _part_shown(week, step_id)
         if facts.get("issues") and shown:
             _ensure_tickets(_issue_ticket_rows(view))
+        grouped: dict[str, list] = {}
         for issue in facts.get("issues") or []:
-            company = str(issue.get("company") or "")
-            code = str(issue.get("code") or "")
-            item = _find_ticket(2, company, code) if shown else None
-            if item:
-                _show_ticket_link(item, key=f"ticket-issue-{item['id']}")
-            else:
-                heading = _review_title(2, company, _cause_plain(code))
-                st.markdown(f"**{_hide_codes(heading)}**")
-            st.markdown(_say(issue["testimonial"]))
-            st.markdown('<div id="cause-diagrams"></div>', unsafe_allow_html=True)
-            st.plotly_chart(
-                fishbone_figure(issue["branch"]),
-                use_container_width=True,
-                key=_widget_key(week, step_id, "fishbone", company, code, issue.get("branch")),
-            )
+            grouped.setdefault(str(issue.get("company") or ""), []).append(issue)
+        st.markdown('<div id="cause-diagrams"></div>', unsafe_allow_html=True)
+        for company in sorted(grouped, key=_company_order):
+            group = grouped[company]
+            st.subheader(company or "Company")
+            for issue in group:
+                code = str(issue.get("code") or "")
+                item = _find_ticket(2, company, code) if shown else None
+                if item:
+                    _show_ticket_link(item, key=f"ticket-issue-{item['id']}")
+                else:
+                    heading = _review_title(2, company, _cause_plain(code))
+                    st.markdown(f"**{_hide_codes(heading)}**")
+                st.markdown(_say(issue["testimonial"]))
+                st.plotly_chart(
+                    fishbone_figure(issue["branch"]),
+                    use_container_width=True,
+                    key=_widget_key(week, step_id, "fishbone", company, code, issue.get("branch")),
+                )
         st.markdown('<div id="jira-findings"></div>', unsafe_allow_html=True)
         _jira_sync_button(view, step_id, week)
         return
     st.markdown(
         "On this page: [Close-out statements](#closeout-statements) · "
-        "[Plan chart](#plan-chart) · [Downloads](#closeout-downloads)"
+        "[Plan chart](#plan-chart) · [Project files](#closeout-downloads)"
     )
     st.markdown('<div id="closeout-statements"></div>', unsafe_allow_html=True)
     st.markdown("**Close-out statements**")
@@ -2323,7 +2393,8 @@ def _render_audit(view: dict, step_id: str, scenario: dict, week: int) -> None:
     elif not rows:
         st.markdown("No close-out is available for this case.")
     else:
-        for row in rows:
+        for row in sorted(rows, key=lambda row: _company_order(str(row.get("company") or ""))):
+            st.subheader(str(row.get("company") or "Company"))
             with st.container(border=True):
                 st.markdown(_say(f"**{closeout_card(row)}**"))
                 st.markdown(_say(str(row.get("statement") or "")))
@@ -2375,7 +2446,16 @@ def _nav(week: int, beat: int, finished: bool, view: dict) -> None:
                 st.session_state.beat = 0
                 st.session_state.unlocked_week = max(int(st.session_state.unlocked_week), week + 1)
             else:
+                notice = ""
+                if _jira_configured():
+                    st.session_state.jira_busy = "finish"
+                    try:
+                        notice = _delete_run_issues()
+                    finally:
+                        _end_jira_job()
                 _clear_jira_notice()
+                if notice:
+                    _remember_notice(notice, "finish")
                 st.session_state.finished = True
             st.rerun()
 
@@ -2595,6 +2675,12 @@ def _gate_headline(view: dict, plan: dict, risks: list, week: int) -> str:
         else:
             names = ", ".join(flagged[:-1]) + f", and {flagged[-1]}"
         return f"{names} are over 1%. That is the week-1 finding, not a clearance to proceed."
+    if int(week) in {2, 3}:
+        with checkout(_SRC):
+            from invalid_agent.ui.audit import show_me_fact
+
+        _signature, body = show_me_fact(view, GUIDE_STEPS[int(week) - 1].id)
+        return body
     if int(week) < 4:
         if not view.get("estimable"):
             if len(flagged) == 1:
@@ -2672,6 +2758,12 @@ def _render_guided(rows: list[tuple[Path, dict, str]], rules_only: bool) -> None
                 st.markdown(_say(f"- {_ticket_label(item)}"))
             if not st.session_state.get("jira_keys"):
                 st.caption("None of these were sent to Jira.")
+        finish_note = str(st.session_state.get("jira_notice") or "").strip()
+        if finish_note:
+            if "could not" in finish_note:
+                st.warning(finish_note)
+            else:
+                st.success(finish_note)
         _render_talk(view, "done", week, rules_only)
         if st.button("Start over", key="start-over"):
             st.session_state.story_week = 1
@@ -2692,9 +2784,9 @@ def _render_guided(rows: list[tuple[Path, dict, str]], rules_only: bool) -> None
             _clear_jira_notice()
             st.rerun()
         if _jira_configured():
-            site = str(load_settings().jira_base_url or "").strip()
-            if site:
-                st.link_button("Open the practice Jira board", site)
+            board = _jira_board_href()
+            if board:
+                st.link_button("Open the practice Jira board", board)
         _nav(week, beat, True, view)
         return
 

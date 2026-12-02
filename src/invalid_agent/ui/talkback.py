@@ -269,7 +269,21 @@ def _respond_audit(
     _flag_key: str,
 ) -> dict[str, Any]:
     from invalid_agent.ui.audit import show_me_fact
+    from invalid_agent.ui.chart_talk import answer_chart
 
+    chart = answer_chart(text, view)
+    if chart:
+        return {
+            "kind": "question",
+            "confirmed": False,
+            "text": chart,
+            "bullet": None,
+            "signature": "",
+            "log_kind": "",
+            "log_key": "",
+            "log_text": "",
+            "user_text": raw.strip(),
+        }
     if step_id == "eda":
         from invalid_agent.ui.week1 import judge_week1
 

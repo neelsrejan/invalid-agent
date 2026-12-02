@@ -84,16 +84,22 @@ def judge_week1(message: str, view: dict[str, Any], client: Any | None) -> Week1
         return Week1Verdict(threshold_sentence(facts), False, "chip", ())
     if client is None:
         return _python(message, facts, "no model")
-    raw = _complete(client, message, facts)
+    raw = _complete(client, message, facts, view)
     if raw is None:
         fallback = _fallback_client(client)
         if fallback is not None:
-            raw = _complete(fallback, message, facts)
+            raw = _complete(fallback, message, facts, view)
+            reason = str(getattr(fallback, "last_failure", "") or "").strip()
+            if reason and not str(getattr(client, "last_failure", "") or "").strip():
+                try:
+                    client.last_failure = reason
+                except Exception:
+                    pass
     if not raw:
-        return _python(message, facts, "model down")
+        return _noted(_python(message, facts, "model down"), client)
     parsed = _parse(raw)
     if parsed is None:
-        return _python(message, facts, "unparsed")
+        return _noted(_python(message, facts, "unparsed"), client)
     prose, payload = parsed
     return _guard(message, facts, prose, payload)
 
@@ -175,8 +181,14 @@ def _python(message: str, facts: dict[str, Any], reason: str) -> Week1Verdict:
     return Week1Verdict(python_sentence(message, facts), False, reason, ())
 
 
-def _user_prompt(message: str, facts: dict[str, Any]) -> str:
-    return f"Table:\n{compact_table(facts)}\n\nUser:\n{message}"
+def _user_prompt(message: str, facts: dict[str, Any], view: dict[str, Any] | None = None) -> str:
+    from invalid_agent.ui.chart_talk import chart_brief
+
+    brief = chart_brief(
+        view or {"explore": facts, "story_week": 1},
+        revealed=bool((view or {}).get("revealed")),
+    )
+    return f"Table:\n{compact_table(facts)}\n\n{brief}\n\nUser:\n{message}"
 
 
 def _effort(client: Any) -> str:
@@ -186,7 +198,7 @@ def _effort(client: Any) -> str:
     return "none"
 
 
-_COMPLETE_TIMEOUT = 15.0
+_COMPLETE_TIMEOUT = 30.0
 _SKIP_TOKEN = frozenset({"the", "labs", "lab", "inc", "ltd", "corp", "corporation", "company"})
 _SPLIT = re.compile(r"[,.;!?]|\b(?:and|but)\b", re.I)
 _NEGATED = re.compile(r"n't|\b(?:under|below|not|no|neither|nor|less than|fine|ok|okay)\b", re.I)
@@ -200,16 +212,32 @@ _GAP_LINE = (
 )
 
 
-def _complete(client: Any, message: str, facts: dict[str, Any]) -> str | None:
+def _noted(verdict: Week1Verdict, client: Any) -> Week1Verdict:
+    reason = str(getattr(client, "last_failure", "") or "").strip()
+    if not reason:
+        return verdict
+    note = f"The hosted model did not return an answer ({reason})."
+    if note in verdict.text:
+        return verdict
+    return Week1Verdict(f"{verdict.text} {note}", verdict.meets_goal, verdict.reason, verdict.companies)
+
+
+def _complete(client: Any, message: str, facts: dict[str, Any], view: dict[str, Any] | None = None) -> str | None:
+    from invalid_agent.llm import safe_call_reason
+
     try:
         text = client.complete(
             system=RUBRIC,
-            user=_user_prompt(message, facts),
+            user=_user_prompt(message, facts, view),
             temperature=0,
             reasoning_effort=_effort(client),
             timeout=_COMPLETE_TIMEOUT,
         )
-    except Exception:
+    except Exception as exc:
+        try:
+            client.last_failure = safe_call_reason(exc)
+        except Exception:
+            pass
         return None
     return str(text or "")
 

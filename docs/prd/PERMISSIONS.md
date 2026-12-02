@@ -8,7 +8,7 @@ A public reader can open the guided case, the charts, the plan downloads, and th
 
 ## Owner
 
-Writes need `JIRA_SITE` (or `JIRA_BASE_URL`), `JIRA_EMAIL`, and `JIRA_API_TOKEN`. `JIRA_OWNER_PASSCODE` is optional. The passcode is compared with SHA-256 and `hmac.compare_digest` in `owner_passcode_matches`. A match marks the session as the owner, so those tickets are not cleared. A miss leaves the session a visitor. The comparison does not log the token or the passcode.
+Writes need `JIRA_SITE` (or `JIRA_BASE_URL`), `JIRA_EMAIL`, and `JIRA_API_TOKEN`. `JIRA_OWNER_PASSCODE` is optional. The guided page does not ask for it, and every browser session files as a visitor. The seed CLI and Sunday cleanup still compare it with SHA-256 and `hmac.compare_digest` in `owner_passcode_matches`. A match there marks the owner, so those tickets are not cleared. A miss leaves that caller a visitor. The comparison does not log the token or the passcode.
 
 The API token is an Atlassian token for that user. This app does not request an OAuth scope list. Whatever that user can do in Jira, the token can do. The page then caps visitor writes and cleans visitor issues weekly.
 

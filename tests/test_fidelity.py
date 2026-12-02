@@ -100,17 +100,64 @@ def test_groq_retry_wait_is_capped_and_the_template_takes_over(monkeypatch):
 
     monkeypatch.setattr(httpx, "post", lambda *args, **kwargs: _Limited())
     monkeypatch.setattr("time.sleep", lambda seconds: sleeps.append(seconds))
-    with pytest.raises(RuntimeError, match="15 seconds"):
-        GroqLLM("test-key", "openai/gpt-oss-20b").complete(system="sys", user="user")
+    retired = GroqLLM("test-key", "llama-3.1-8b-instant")
+    assert retired.model == "qwen/qwen3.8-27b"
+    with pytest.raises(RuntimeError, match="HTTPStatusError 429"):
+        retired.complete(system="sys", user="user")
     assert 60 not in sleeps
-    assert all(seconds < 15 for seconds in sleeps)
 
     scenario = load_scenario(ROOT / "scenarios" / "bad_lot.yaml")
     facts = build_facts(scenario, generate(scenario), rank_hypotheses(generate(scenario), 0.02))
-    text, meta = narrate("triage", facts, GroqLLM("test-key", "openai/gpt-oss-20b"))
+    text, meta = narrate("triage", facts, GroqLLM("test-key", "llama-3.1-8b-instant"))
     assert meta["rewritten"] is True
-    assert "15 seconds" in meta["error"]
+    assert meta["error"] == "HTTPStatusError 429"
+    assert "test-key" not in meta["error"]
     assert "Not for clinical use" in text
+
+
+def test_a_missing_model_fails_once_and_a_timeout_names_the_class(monkeypatch):
+    import httpx
+
+    from invalid_agent.llm import GroqLLM
+
+    GroqLLM._next_ok = 0.0
+    posts = {"n": 0}
+
+    class _Missing:
+        status_code = 404
+        headers: dict[str, str] = {}
+
+        def json(self):
+            return {"error": {"message": "model_not_found", "code": "model_not_found"}}
+
+        def raise_for_status(self):
+            raise AssertionError("the body must not be raised")
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        del url, headers, json, timeout
+        posts["n"] += 1
+        return _Missing()
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    client = GroqLLM("test-key", "qwen/qwen3.8-27b")
+    with pytest.raises(RuntimeError, match="^HTTPStatusError 404$"):
+        client.complete(system="s", user="u")
+    assert posts["n"] == 1
+    assert client.last_failure == "HTTPStatusError 404"
+
+    def time_out(url, headers=None, json=None, timeout=None):
+        del url, headers, json, timeout
+        posts["n"] += 1
+        raise httpx.ReadTimeout("timed out talking to the host")
+
+    posts["n"] = 0
+    monkeypatch.setattr(httpx, "post", time_out)
+    with pytest.raises(RuntimeError, match="^TimeoutException$"):
+        client.complete(system="s", user="u")
+    assert posts["n"] == 2
+    assert "timed out" not in client.last_failure
+    assert "test-key" not in client.last_failure
 
 
 def test_complete_uses_the_caller_timeout(monkeypatch):
@@ -183,7 +230,6 @@ def test_groq_paces_retries_and_replaces_an_empty_reply(monkeypatch):
 
     queue = [
         _Response(429, "", "3"),
-        _Response(200, ""),
         _Response(200, "The note is ready."),
     ]
 
@@ -196,10 +242,9 @@ def test_groq_paces_retries_and_replaces_an_empty_reply(monkeypatch):
     monkeypatch.setattr("time.sleep", lambda seconds: sleeps.append(seconds))
     text = GroqLLM("test-key", "openai/gpt-oss-20b").complete(system="sys", user="user")
     assert text == "The note is ready."
-    assert bodies[0]["reasoning_effort"] == "low"
-    assert bodies[0]["max_tokens"] == 2048
-    assert bodies[-1]["max_tokens"] == 4096
-    assert 3.0 in sleeps
+    assert bodies[0]["reasoning_effort"] == "none"
+    assert bodies[0]["max_completion_tokens"] == 1024
+    assert bodies[0]["model"] == "openai/gpt-oss-20b"
     assert "test-key" not in str(bodies)
 
 

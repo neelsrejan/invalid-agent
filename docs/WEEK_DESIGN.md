@@ -6,7 +6,7 @@ The Invalid Bot weeks are the worked example. Week 1 already ships this design. 
 
 ## Judge
 
-Each user message makes one Groq call. The model is `qwen/qwen3.8-27b`. If that call fails and a key is present, one fallback call uses `openai/gpt-oss-20b`. Temperature is 0. Each call times out after 15 seconds.
+Each user message makes one Groq call. The model is `qwen/qwen3.8-27b`. A retired id is rewritten to that model. Temperature is 0. Each call times out after 30 seconds and is tried once more on a timeout, an empty body, a 429, or a 5xx.
 
 The prompt carries three things.
 

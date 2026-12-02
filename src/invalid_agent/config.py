@@ -18,14 +18,24 @@ _LLM_BACKENDS = {"deterministic", "ollama", "llamacpp", "groq"}
 
 # Local Ollama default is Meta Llama 3.1 8B.
 # llama3.2:1b is the suggested small tag for a laptop that cannot run 8B.
-# The public demo narrates with Groq's free tier. Llama 3.1 8B Instant left
-# that free tier on 2026-08-16, so the hosted model is gpt-oss-20b.
+# The public demo narrates with Groq's free tier. llama-3.1-8b-instant
+# returns 404 model_not_found, so a saved id for that model is rewritten
+# to the current default before the call.
 DEFAULT_LLM_MODEL = "llama3.1:8b"
 HOSTED_LLM_MODEL = "llama3.2:1b"
-DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
+DEFAULT_GROQ_MODEL = "qwen/qwen3.8-27b"
 DEFAULT_WEEK1_GROQ_MODEL = "qwen/qwen3.8-27b"
-WEEK1_GROQ_FALLBACK = "openai/gpt-oss-20b"
+WEEK1_GROQ_FALLBACK = "qwen/qwen3.8-27b"
+RETIRED_GROQ_MODELS = frozenset({"llama-3.1-8b-instant", "llama-3.3-70b-versatile"})
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
+
+
+def groq_model_name(value: str) -> str:
+    """The hosted model id. A retired id uses the current default."""
+    chosen = str(value or "").strip() or DEFAULT_GROQ_MODEL
+    if chosen in RETIRED_GROQ_MODELS:
+        return DEFAULT_GROQ_MODEL
+    return chosen
 
 
 def find_repo_root() -> Path:
@@ -187,8 +197,10 @@ def load_settings() -> Settings:
         database_url_readonly=_env("DATABASE_URL_READONLY"),
         demo_readonly_password=_env("DEMO_READONLY_PASSWORD"),
         groq_api_key=_env("GROQ_API_KEY"),
-        groq_model=_env("GROQ_MODEL", DEFAULT_GROQ_MODEL),
-        week1_groq_model=_env("WEEK1_GROQ_MODEL", DEFAULT_WEEK1_GROQ_MODEL) or DEFAULT_WEEK1_GROQ_MODEL,
+        groq_model=groq_model_name(_env("GROQ_MODEL", DEFAULT_GROQ_MODEL)),
+        week1_groq_model=groq_model_name(
+            _env("WEEK1_GROQ_MODEL", DEFAULT_WEEK1_GROQ_MODEL) or DEFAULT_WEEK1_GROQ_MODEL
+        ),
         data_backend=_env("DATA_BACKEND", "synthetic").lower() or "synthetic",
         manufacturer_display=_display_mode(_env("MANUFACTURER_DISPLAY", "real")),
         spec_invalid_rate=SPEC_INVALID_RATE,
