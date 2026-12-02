@@ -1,6 +1,6 @@
 # invalid-agent
 
-Field-quality investigation for a program manager's portfolio. Invalid Triage Bot audits the invalid share of field problem reports for the JJE product code in four guided weeks: company table, causes, simulated company responses, and close-out. Numbers come from Python, not from a model.
+Field-quality investigation for a program manager's portfolio. Invalid Triage Bot audits the JJE product code in four guided weeks: company table, causes, simulated company responses, and close-out. Numbers come from Python, not from a model.
 
 The public demo reads a hosted Postgres table of openFDA device-event (MAUDE) reports for two IVD product codes. Synthetic scenarios remain the CI fallback. They are not the public demo.
 
@@ -103,7 +103,7 @@ python -m invalid_agent.graph --scenario bad_lot --week 4
 
 Week 4 writes `out/exec_deck.pptx` and `out/closeout.md`. With no secrets, `streamlit run streamlit_app.py` is the CI fallback and says so on the banner. The public demo is the hosted app after the owner checklist below.
 
-The guided page is the JJE chemistry-analyzer audit. The whole 2024 file is in hand from week 1. There is no weekly drip and no parts. Week 1 is the company table and the 1% line. Week 2 is the biggest problems first and the smallest cause set that gets each flagged company under 1%. Week 3 is a simulated company note and a cause diagram. Week 4 is the simulated close-out and the projected share. That close-out shows a charter, a task list, a RAID log, a change log, an MS Project XML file, and a burndown CSV on the page, and writes an owners-by-week swimlane next to the plan bars. The burndown draws remaining points, scope, and an ideal line. Each week also downloads a review and a retro for that week. The XML was not opened in ProjectLibre. The burndown was not checked against a live Jira sprint. Next stays off until that week's judge and guard both pass, or the reader presses Show me. A question is answered and does not unlock Next. Python computes every number. One Groq call writes the reply. The design is `docs/WEEK_DESIGN.md`. The call chain is `docs/ui/LOGIC_TRACE.md`.
+The guided page is the JJE chemistry-analyzer audit. The whole 2024 file is in hand from week 1. There is no weekly drip and no parts. Week 1 is the company table and the 1% line. Week 2 is the biggest problems first and the smallest cause set that gets each flagged company under 1%. Week 3 is a simulated company note and a cause diagram. Week 4 is the simulated close-out and the projected share. That close-out shows a charter table, a task-list table, a dependency graph, a change-control table, a plan table, a burndown chart and table, and an in-app slide viewer. Owners by week sit next to the plan bars. The burndown draws remaining points, scope, and an ideal line. There is no RAID log and no raw XML download. The burndown was not checked against a live Jira sprint. Next stays off until that week's judge and guard both pass, or the reader presses Show me. A question is answered and does not unlock Next. Python computes every number. One Groq call writes the reply. The design is `docs/WEEK_DESIGN.md`. The call chain is `docs/ui/LOGIC_TRACE.md`.
 
 ```bash
 python evals/run_eval.py --backend deterministic

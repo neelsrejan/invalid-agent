@@ -47,6 +47,97 @@ def _frame(plan: dict) -> pd.DataFrame:
     return frame
 
 
+_STATUS_COLOR = {
+    "done": "#1F7A8C",
+    "in progress": "#0B3A5B",
+    "to do": "#8AA0B2",
+}
+
+
+def dependency_figure(plan: dict):
+    """Directed task graph. An edge runs from a predecessor to the task that waits on it."""
+    import plotly.graph_objects as go
+
+    tasks = list(plan.get("tasks") or [])
+    figure = go.Figure()
+    if not tasks:
+        figure.update_layout(title="Dependencies")
+        return figure
+    deps = {str(task["id"]): [str(pred) for pred in (task.get("depends_on") or [])] for task in tasks}
+    depth = {task_id: 0 for task_id in deps}
+    for _guard in range(len(deps) + 1):
+        changed = False
+        for task_id, preds in deps.items():
+            known = [depth[pred] for pred in preds if pred in depth]
+            if not known:
+                continue
+            nxt = 1 + max(known)
+            if nxt != depth[task_id]:
+                depth[task_id] = nxt
+                changed = True
+        if not changed:
+            break
+    layers: dict[int, list[str]] = {}
+    for task_id, level in depth.items():
+        layers.setdefault(level, []).append(task_id)
+    pos: dict[str, tuple[float, float]] = {}
+    for level, members in layers.items():
+        for index, task_id in enumerate(members):
+            pos[task_id] = (float(level), index - (len(members) - 1) / 2)
+    by_id = {str(task["id"]): task for task in tasks}
+    for task_id, preds in deps.items():
+        x1, y1 = pos[task_id]
+        for pred in preds:
+            if pred not in pos:
+                continue
+            x0, y0 = pos[pred]
+            figure.add_trace(
+                go.Scatter(
+                    x=[x0, x1],
+                    y=[y0, y1],
+                    mode="lines",
+                    line={"color": "#0B3A5B", "width": 2},
+                    hoverinfo="skip",
+                    showlegend=False,
+                )
+            )
+    labels = []
+    colors = []
+    xs = []
+    ys = []
+    for task_id, (x_pos, y_pos) in pos.items():
+        task = by_id[task_id]
+        status = str(task.get("status") or "To Do")
+        name = str(task.get("name") or task_id)
+        xs.append(x_pos)
+        ys.append(y_pos)
+        labels.append(f"{task_id} {name}")
+        colors.append(_STATUS_COLOR.get(status.casefold(), "#8AA0B2"))
+    figure.add_trace(
+        go.Scatter(
+            x=xs,
+            y=ys,
+            mode="markers+text",
+            text=labels,
+            textposition="top center",
+            marker={"size": 18, "color": colors, "line": {"color": "#0B3A5B", "width": 1}},
+            hovertext=labels,
+            hoverinfo="text",
+            showlegend=False,
+        )
+    )
+    figure.update_layout(
+        title="Dependencies",
+        paper_bgcolor="#F7F5F2",
+        plot_bgcolor="#FFFFFF",
+        xaxis={"visible": False},
+        yaxis={"visible": False},
+        margin={"l": 20, "r": 20, "t": 40, "b": 20},
+        height=480,
+    )
+    return figure
+
+
 def gantt_figure(plan: dict):
     """Plotly timeline of the investigation plan. The same figure is written to HTML."""
     frame = _frame(plan)

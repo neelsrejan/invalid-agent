@@ -195,7 +195,8 @@ def chart_brief(view: dict[str, Any], *, revealed: bool) -> str:
         lines.append(
             f"Investigation plan chart. Title: {plan.get('title')}. "
             f"Horizontal axis: date, from {plan.get('start')}, {int(plan.get('horizon_days') or 0)} days. "
-            f"Vertical axis: task. {len(tasks)} tasks. The last bar ends on {last}."
+            f"Vertical axis: task. {len(tasks)} tasks. The last bar ends on {last}. "
+            "The page also has a dependency graph, a change-control table, a plan table, and a burndown table."
         )
     if not revealed:
         lines.append("Do not state the week's finding. It is not on the page yet.")
@@ -209,4 +210,17 @@ def chart_extra(view: dict[str, Any]) -> str:
     if int(view.get("story_week") or 1) < 4 or not tasks:
         return ""
     rows = [f"{task.get('id')} {task.get('start')} to {task.get('end')}" for task in tasks]
-    return "Plan task dates:\n" + "\n".join(rows)
+    edges = [
+        f"{pred}->{task.get('id')}"
+        for task in tasks
+        for pred in (task.get("depends_on") or [])
+    ]
+    statuses = ", ".join(
+        f"{task.get('id')} {task.get('status')}" for task in tasks if task.get("status")
+    )
+    extra = ""
+    if edges:
+        extra += "\nDependencies: " + ", ".join(edges) + "."
+    if statuses:
+        extra += "\nStatus: " + statuses + "."
+    return "Plan task dates:\n" + "\n".join(rows) + extra

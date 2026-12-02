@@ -271,8 +271,8 @@ def closeouts_for(frame: pd.DataFrame, table: list[dict[str, Any]]) -> list[dict
                     f"Root cause: the {branches} {'branches' if ' and ' in branches else 'branch'} behind {causes}. "
                     f"Corrective action: fix that failure on the open complaints. "
                     f"Preventive action: add a release check so it cannot ship again. "
-                    f"Public statement: {company['name']} will move its invalid share of field problem reports "
-                    f"from {share * 100:.2f}% to {projected * 100:.2f}%, "
+                    f"Public statement: {company['name']} will move from "
+                    f"{share * 100:.2f}% to {projected * 100:.2f}%, "
                     f"{'under the 1% line' if projected <= THRESHOLD else 'still over the 1% line'}. "
                     "This note was written for the exercise and was not sent."
                 ),
@@ -289,7 +289,7 @@ def request_messages(table: list[dict[str, Any]]) -> list[dict[str, str]]:
                 "company": row["name"],
                 "summary": f"{row['name']}: Request complaint detail to explain elevated invalid share",
                 "message": (
-                    f"Hello {row['name']}. Your invalid share of field problem reports is "
+                    f"Hello {row['name']}. Your share is "
                     f"{row['share'] * 100:.2f}% ({int(row['invalid'])} of {int(row['total'])}), over 1%. "
                     "Please send the complaint detail behind these reports. "
                     "This message stays in the app and is not sent."
@@ -323,7 +323,7 @@ def attach(frame: pd.DataFrame) -> dict[str, Any]:
         "closeouts": closeouts_for(frame, table),
         "requests": request_messages(table),
         "preview": preview_rows(frame),
-        "share_line": "invalid share of field problem reports",
+        "share_line": "",
     }
 
 

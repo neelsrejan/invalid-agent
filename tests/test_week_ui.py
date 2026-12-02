@@ -124,8 +124,7 @@ def test_action_items_follow_the_goal_and_link_to_a_ticket(monkeypatch):
     visible = _visible(app)
     assert "Draft requests to manufacturers (from the independent data reviewer, not sent)" in visible
     assert "W1 (Independent review to Roche): Data alert: field validity issue above 1%" in visible
-    assert "independent reviewer of the public field data" in visible
-    assert "They are not sent." in visible
+    assert "is not sent" in visible
     assert "Ticket (Ticket)" not in visible
     draft_ids = [
         str(button.key).removeprefix("ticket-draft-")
@@ -308,30 +307,35 @@ def test_every_case_week_and_step_renders(monkeypatch):
                 assert "Projected share " not in visible
             if week == 4:
                 assert "Projected invalid share" not in visible
+            assert "invalid share of field problem reports" not in visible
+            assert f"{week}:" not in (app.session_state.get("shown_parts") or [])
             if week == 1 and case_id == "openfda_jje":
                 assert "That is the week-1 finding" not in visible
                 assert "Roche, Abbott Labs, and Siemens are over 1%" not in visible
-                assert "Read the table, then press Show me." in visible
                 assert "Proceed. Earlier tasks are done, and no risk is trending up." not in visible
             elif week == 1:
-                assert "does not state the finding until then." in visible
                 assert "Proceed. Earlier tasks are done, and no risk is trending up." not in visible
                 assert "Synthetic rates" not in visible
                 assert "T12" not in visible
                 assert "Download the charter" not in visible
             elif week < 4:
-                assert "does not state the finding until then." in visible
                 assert "were over 1% in week 1" not in visible
                 assert "Hold. Lab tests passed" not in visible
                 assert "T12" not in visible
                 assert "Download the charter" not in visible
             else:
-                assert "does not state the finding until then." in visible
                 assert "The projected invalid share is under 1%" not in visible
                 assert "Hold. Lab tests passed" not in visible
                 assert "Synthetic rates" not in visible
-                assert "The longest chain is" in visible
-                assert "RAID log" in visible
+                assert "Dependencies" in visible
+                assert "Change control" in visible
+                assert "Plan tasks" in visible
+                assert "Burndown" in visible
+                assert "Executive slides" in visible
+                assert "RAID log" not in visible
+                assert "Prepare the slides" not in visible
+                assert "plan.xml" not in visible
+                assert "burndown.csv" not in visible
                 assert "Download the charter" not in visible
 
 
@@ -350,21 +354,13 @@ def test_practice_closeout_draws_the_rate_chart_and_the_plan(monkeypatch):
     app.run()
     assert not app.exception, app.exception
     visible = _visible(app)
-    assert "Weekly rate chart on this practice file" in visible
-    assert "high line is the center plus 3 times that spread" in visible
-    assert "rule-1 point" in visible
-    assert "not a clinical result" in visible
-    assert "synthetic planning costs" in visible
-    assert "not a company valuation" in visible
-    assert "External failure is not priced." in visible
-    assert "The spike costs $" in visible
-    assert "The recommendation still comes from the counts." in visible
-    assert "what-if on this same file" in visible
-    assert "Each bar is one task on the investigation plan" in visible
-    assert "not a clinical timeline" in visible
-    assert "The longest chain is step 1, step 4, step 5, step 6, step 8, step 10." in visible
     assert "Owners by week" in visible
-    assert "does not state the finding until then." in visible
+    assert "Dependencies" in visible
+    assert "Change control" in visible
+    assert "Executive slides" in visible
+    assert "invalid share of field problem reports" not in visible
+    assert "RAID log" not in visible
+    assert "Prepare the slides" not in visible
     assert "Projected invalid share" not in visible
     assert "Hold. Lab tests passed, but complaints in the field did not fall" not in visible
     app = _click_key(app, "show-me")
@@ -374,7 +370,8 @@ def test_practice_closeout_draws_the_rate_chart_and_the_plan(monkeypatch):
     assert "SPI " not in visible
     assert all(item.label != "Mermaid source" for item in app.expander)
     assert "flowchart TB" not in visible
-    assert "RAID log" in visible
+    assert "RAID log" not in visible
+    assert "Prepare the slides" not in visible
     assert "Download the charter" not in visible
     assert "Download the task list" not in visible
     assert "Download the risk log" not in visible
@@ -420,11 +417,9 @@ def test_public_closeout_does_not_draw_an_invalid_rate_chart(monkeypatch):
     app.run()
     assert not app.exception, app.exception
     visible = _visible(app)
-    assert "does not draw a weekly invalid-rate chart" in visible
-    assert "does not price a quality cost" in visible
-    assert "synthetic planning costs" not in visible
     assert "Weekly rate chart on this practice file" not in visible
-    assert "Each bar is one task on the investigation plan" in visible
+    assert "invalid share of field problem reports" not in visible
+    assert "Dependencies" in visible
     specs = _plotly_specs(app)
     keys = {key for key, _spec in specs}
     assert "4-closeout-rate" not in keys
@@ -549,7 +544,6 @@ def test_visitor_can_file_without_a_passcode(monkeypatch):
     assert "jira-file-all" in keys
     assert "jira-sync-plan" in keys
     assert "Jira is read-only on the public demo" not in visible
-    assert "cleared weekly" in visible
     app = _click_key(app, "jira-file-all")
     assert not app.exception, app.exception
     created = site.posts("/rest/api/3/issue")
@@ -663,7 +657,6 @@ def test_plan_status_does_not_follow_the_next_case(monkeypatch):
     assert not app.exception, app.exception
     visible = _visible(app)
     assert "AlphaOnly" in visible
-    assert "The plan chart is not the ticket list" in visible
     app.session_state["scenario_id"] = "drift_clear"
     app.run()
     assert not app.exception, app.exception
@@ -713,7 +706,8 @@ def test_sync_plan_banner_names_a_key_and_clears_on_the_next_week(monkeypatch):
         app.run()
         assert not app.exception, app.exception
         assert "NaT" not in _visible(app)
-        assert "Press Show me to see this week's finding." in _visible(app)
+        show = next(button for button in app.button if button.key == "show-me")
+        assert show.disabled is False
         assert "Sync the plan to Jira" not in _visible(app)
         app = _click_key(app, "show-me")
         app.session_state["jira_busy"] = "plan"
@@ -814,7 +808,7 @@ def test_show_me_does_not_file_and_resolve_closes_the_session_issue(monkeypatch)
         app.session_state["story_week"] = 4
         app.run()
         assert not app.exception, app.exception
-        assert "On this page:" in _visible(app)
+        assert "Executive slides" in _visible(app)
         app.session_state["open_items"] = list(app.session_state.get("open_items") or [])
         app.session_state["open_items"].append(
             {
@@ -1134,10 +1128,9 @@ def test_the_finding_and_the_plan_sync_wait_for_show_me(monkeypatch):
         assert "Invalid by company exceeding 1%" not in visible
         assert "Sync the plan to Jira" not in visible
         assert "jira-sync-plan" not in _button_keys(app)
-        assert "Read the table, then press Show me." in visible
+        assert "invalid share of field problem reports" not in visible
         app = _click_key(app, "show-me")
         visible = _visible(app)
-        assert "That is the week-1 finding" in visible
         assert "Invalid by company exceeding 1%" in visible
         plan_at = visible.find("**Summary plan**")
         if plan_at < 0:
@@ -1202,7 +1195,7 @@ def _week_still_hidden(app, week: int) -> None:
     visible = _visible(app)
     step = {1: "eda", 2: "pareto", 3: "responses", 4: "closeout"}[week]
     assert f"{week}:{step}" not in (app.session_state.get("shown_parts") or [])
-    assert "does not state the finding until then." in visible
+    assert "invalid share of field problem reports" not in visible
     show = next(button for button in app.button if button.key == "show-me")
     assert not show.disabled
     if week == 1:
@@ -1228,11 +1221,11 @@ def _week_is_open(app, week: int) -> None:
     step = {1: "eda", 2: "pareto", 3: "responses", 4: "closeout"}[week]
     assert f"{week}:{step}" in app.session_state["shown_parts"]
     assert f"{week}:{step}" in app.session_state["done_parts"]
-    assert "does not state the finding until then." not in visible
+    assert "invalid share of field problem reports" not in visible
     show = next(button for button in app.button if button.key == "show-me")
     assert show.disabled
     if week == 1:
-        assert "That is the week-1 finding" in visible
+        assert "Invalid by company exceeding 1%" in visible
         assert "Invalid by company exceeding 1%" in visible
         assert "Action Items" in visible
         assert "File in Jira" in visible
@@ -1816,28 +1809,50 @@ def test_charts_are_grouped_under_company_headers_before_show_me(monkeypatch):
 
 def test_still_to_do_follows_this_run(monkeypatch):
     _scenario, _frame, app = _boot(monkeypatch)
-    app.session_state["unlocked_week"] = 3
+    app.session_state["unlocked_week"] = 4
     app.session_state["story_week"] = 3
+    case_id = str(app.session_state["scenario_id"])
     app.session_state["open_items"] = [
         {"week": 1, "kind": "ticket", "text": "Old open ticket", "status": "open", "id": "W1-old"},
+        {"week": 1, "kind": "ticket", "text": "Already filed", "status": "open", "id": "W1-filed"},
         {"week": 2, "kind": "ticket", "text": "Finished earlier", "status": "done", "id": "W2-done"},
     ]
+    app.session_state["jira_keys"] = {f"{case_id}:W1-filed": "INV-201"}
     app.session_state["jira_activity"] = [{"action": "filed", "key": "INV-201"}]
     app.session_state["jira_key_status"] = {"INV-201": "To Do", "INV-9": "To Do"}
     app.session_state["jira_still_open"] = ["INV-201", "INV-9"]
-    app.run()
-    visible = _visible(app)
-    assert "Old open ticket" in visible
-    assert "Finished earlier" not in visible
-    assert "INV-201" in visible
-    assert "INV-9" not in visible
+    for story_week in (3, 4):
+        app.session_state["story_week"] = story_week
+        app.run()
+        visible = _visible(app)
+        assert "Old open ticket" in visible
+        assert "Already filed" not in visible
+        assert "Finished earlier" not in visible
+        assert "INV-201" not in visible
+        assert "INV-9" not in visible
     app.session_state["open_items"][0]["status"] = "done"
-    app.session_state["jira_key_status"] = {"INV-201": "Done"}
+    app.session_state["story_week"] = 4
     app.run()
     visible = _visible(app)
     assert "Still to do from earlier weeks" not in visible
     assert "Old open ticket" not in visible
-    assert "INV-201" not in visible
+    assert "Already filed" not in visible
+
+
+def test_executive_slides_page_in_the_app(monkeypatch):
+    _scenario, _frame, app = _boot(monkeypatch)
+    app.session_state["unlocked_week"] = 4
+    app.session_state["story_week"] = 4
+    app.run()
+    visible = _visible(app)
+    assert "Executive slides" in visible
+    assert "**1 / 8**" in visible
+    assert "Prepare the slides" not in visible
+    assert "Download the slides" not in visible
+    app = _click_key(app, "slide-next")
+    assert "**2 / 8**" in _visible(app)
+    app = _click_key(app, "slide-prev")
+    assert "**1 / 8**" in _visible(app)
 
 
 def test_finish_deletes_only_issues_this_run_created(monkeypatch):

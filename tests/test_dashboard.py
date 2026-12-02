@@ -77,7 +77,7 @@ def test_week_one_boots_with_the_agent_and_a_locked_next(monkeypatch):
     assert "First 10 rows of the dataset" in visible
     assert "Aggregated invalid data by company" in visible
     assert "Invalid by company exceeding 1% and has enough N" not in visible
-    assert "too few reports to judge and are not flagged." in visible
+    assert "which companies have too few reports to judge" in visible
     assert "Which case" not in visible
     assert not list(getattr(app, "selectbox", []))
     assert "Things to notice" not in visible
@@ -172,16 +172,15 @@ def test_a_question_clears_the_box_and_later_weeks_render(monkeypatch):
 
 
 def test_a_failed_deck_does_not_print_the_exception(monkeypatch):
-    def boom(_path, _facts):
+    def boom(_facts):
         raise RuntimeError("postgres://secret-host/db password=hunter2")
 
-    monkeypatch.setattr("invalid_agent.artifacts.deck.write_deck", boom)
+    monkeypatch.setattr("invalid_agent.artifacts.deck.slide_cards", boom)
     app = _run_app(monkeypatch)
     app.session_state["story_week"] = 4
     app.session_state["unlocked_week"] = 4
     app.run()
     assert not app.exception, app.exception
-    app = _click_key(app, "prepare-deck")
     visible = _visible(app)
     assert "did not build" in visible
     assert "hunter2" not in visible

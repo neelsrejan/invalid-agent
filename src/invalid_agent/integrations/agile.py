@@ -357,6 +357,49 @@ def burndown_csv(rows: list[dict[str, Any]]) -> str:
     return buffer.getvalue()
 
 
+def burndown_figure(rows: list[dict[str, Any]]):
+    """Line chart for the burndown table. Remaining, scope, and the ideal line."""
+    import plotly.graph_objects as go
+
+    weeks = [int(row["week"]) for row in rows]
+    figure = go.Figure()
+    figure.add_trace(
+        go.Scatter(
+            x=weeks,
+            y=[int(row["remaining_points"]) for row in rows],
+            mode="lines+markers",
+            name="Remaining",
+            line={"color": "#0B3A5B"},
+        )
+    )
+    figure.add_trace(
+        go.Scatter(
+            x=weeks,
+            y=[int(row["total_points"]) for row in rows],
+            mode="lines",
+            name="Scope",
+            line={"color": "#8A5A00"},
+        )
+    )
+    figure.add_trace(
+        go.Scatter(
+            x=weeks,
+            y=[int(row.get("ideal_points") or 0) for row in rows],
+            mode="lines",
+            name="Ideal",
+            line={"color": "#5C6B73", "dash": "dash"},
+        )
+    )
+    figure.update_layout(
+        title=burndown_title(rows),
+        paper_bgcolor="#F7F5F2",
+        plot_bgcolor="#FFFFFF",
+        xaxis_title="Week",
+        yaxis_title="Points",
+    )
+    return figure
+
+
 def burndown_png(rows: list[dict[str, Any]]) -> bytes:
     figure, axis = plt.subplots(figsize=(6, 3))
     weeks = [int(row["week"]) for row in rows]
