@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 from pathlib import Path
 from typing import Any
 
@@ -185,6 +186,103 @@ def slide_cards(facts: dict[str, Any]) -> list[dict[str, str]]:
             ),
         },
     ]
+
+
+def _headline(title: str, facts: dict[str, Any]) -> tuple[str, str]:
+    """A large figure for the slide, plus an optional graphic. The card body stays underneath."""
+    reports = _reports_only(facts)
+    if title == "Executive summary":
+        return _shown_percent(facts, "rate_pct"), _interval_bar(facts)
+    if title == "Impact":
+        unit = "reports" if reports else "runs"
+        return str(int(facts.get("k") or 0)), f"of {int(facts.get('n') or 0)} {unit}"
+    if title == "Quality cost":
+        if reports:
+            return "Not priced", ""
+        return f"${int(facts.get('cost') or 0):,}", ""
+    if title == "Root cause and effectiveness":
+        if reports:
+            return _shown_percent(facts, "rate_pct"), ""
+        return f"{float(facts.get('rate_pct') or 0):.2f}%", ""
+    if title == "Options":
+        return "A / B", ""
+    if title == "Recommendation":
+        text = str(facts.get("recommendation") or "").strip()
+        head = text.split(".")[0].strip() or "Recommendation"
+        return head, ""
+    if title == "The ask":
+        return "Approve", ""
+    return str(facts.get("device") or "Invalid Bot"), ""
+
+
+def _interval_bar(facts: dict[str, Any]) -> str:
+    low = float(facts.get("ci_low_pct") or 0)
+    high = float(facts.get("ci_high_pct") or 0)
+    rate = float(facts.get("rate_pct") or 0)
+    span = high - low
+    pos = 50.0 if span <= 0 else max(0.0, min(100.0, (rate - low) / span * 100.0))
+    return (
+        '<div style="position:relative;height:14px;margin:10px 0 6px;background:#E3E8EC;border-radius:7px;">'
+        '<div style="position:absolute;inset:0;background:#1F7A8C;opacity:0.45;border-radius:7px;"></div>'
+        f'<div style="position:absolute;left:{pos:.1f}%;top:-5px;width:4px;height:24px;'
+        'background:#0B3A5B;transform:translateX(-2px);"></div>'
+        "</div>"
+        '<div style="display:flex;justify-content:space-between;font-size:0.85rem;color:#5C6B73;">'
+        f"<span>{html.escape(_shown_percent(facts, 'ci_low_pct'))}</span>"
+        f"<span>{html.escape(_shown_percent(facts, 'ci_high_pct'))}</span>"
+        "</div>"
+    )
+
+
+def slide_html(card: dict[str, Any], index: int, total: int, facts: dict[str, Any]) -> str:
+    """One 16:9 slide. The title, body, and numbers are the same card the deck writes."""
+    title = str(card.get("title") or "")
+    headline, graphic = _headline(title, facts)
+    size = "1.5rem" if len(headline) > 28 else "clamp(2rem, 5vw, 3.6rem)"
+    bullets = []
+    for line in str(card.get("body") or "").splitlines():
+        cleaned = line.strip()
+        if not cleaned:
+            continue
+        bullets.append(
+            '<li style="margin:0 0 4px;">' + html.escape(cleaned) + "</li>"
+        )
+    body = (
+        '<ul style="margin:12px 0 0;padding-left:1.1rem;font-size:0.95rem;line-height:1.35;">'
+        + "".join(bullets)
+        + "</ul>"
+    )
+    if graphic.startswith("<"):
+        caption = graphic
+    elif graphic:
+        caption = (
+            '<div style="margin-top:6px;color:#5C6B73;font-size:1rem;">'
+            + html.escape(graphic)
+            + "</div>"
+        )
+    else:
+        caption = ""
+    return (
+        '<div style="width:100%;max-width:960px;margin:0 auto;">'
+        '<div style="position:relative;width:100%;padding-top:56.25%;">'
+        '<div style="position:absolute;inset:0;display:flex;flex-direction:column;'
+        'background:#F7F5F2;border:1px solid #0B3A5B;overflow:hidden;box-sizing:border-box;">'
+        '<div style="background:#0B3A5B;color:#FFFFFF;padding:14px 28px;font-size:1.35rem;font-weight:700;">'
+        + html.escape(title)
+        + "</div>"
+        '<div style="flex:1;padding:18px 32px 8px;color:#1C2830;overflow:auto;">'
+        f'<div style="font-size:{size};font-weight:700;color:#0B3A5B;line-height:1.05;">'
+        + html.escape(headline)
+        + "</div>"
+        + caption
+        + body
+        + "</div>"
+        '<div style="background:#0B3A5B;color:#FFFFFF;padding:8px 28px;display:flex;'
+        'justify-content:space-between;font-size:0.95rem;">'
+        "<span>Invalid Bot</span>"
+        f"<span>{int(index) + 1} / {int(total)}</span>"
+        "</div></div></div></div>"
+    )
 
 
 def write_deck(path: Path, facts: dict[str, Any]) -> Path:

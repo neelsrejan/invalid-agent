@@ -1893,8 +1893,8 @@ def _render_action_items(view: dict, week: int, step_id: str) -> None:
 
 
 def _render_carried(week: int) -> None:
-    """Open items from earlier weeks that are not already in Jira and not resolved."""
-    if week <= 1:
+    """Week 2 only. Weeks 3 and 4 do not list earlier tickets."""
+    if week != 2:
         return
     saved = dict(st.session_state.get("jira_keys") or {})
     known = dict(st.session_state.get("jira_key_status") or {})
@@ -1987,13 +1987,12 @@ def _slide_facts(view: dict, scenario: dict) -> dict:
 def _offer_deck(view: dict, scenario: dict) -> None:
     if int(view["story_week"]) < 4:
         return
-    import html
-
     with checkout(_SRC):
-        from invalid_agent.artifacts.deck import slide_cards
+        from invalid_agent.artifacts.deck import slide_cards, slide_html
 
     try:
-        cards = slide_cards(_slide_facts(view, scenario))
+        facts = _slide_facts(view, scenario)
+        cards = slide_cards(facts)
     except Exception as exc:
         _LOG.error("slides failed: %s", type(exc).__name__)
         st.markdown("The slides did not build.")
@@ -2003,20 +2002,8 @@ def _offer_deck(view: dict, scenario: dict) -> None:
     st.subheader("Executive slides")
     index = int(st.session_state.get("slide_index") or 0)
     index = max(0, min(index, len(cards) - 1))
-    card = cards[index]
-    body = html.escape(str(card.get("body") or "")).replace("\n", "<br>")
-    title = html.escape(str(card.get("title") or ""))
-    st.markdown(
-        (
-            '<div style="border:1px solid #0B3A5B;background:#FFFFFF;padding:16px;color:#1C2830">'
-            f'<div style="color:#0B3A5B;font-weight:700;font-size:1.3rem">{title}</div>'
-            f'<div style="margin-top:12px">{body}</div>'
-            "</div>"
-        ),
-        unsafe_allow_html=True,
-    )
-    st.markdown(f"**{index + 1} / {len(cards)}**")
-    previous, following = st.columns(2)
+    st.html(slide_html(cards[index], index, len(cards), facts))
+    _gap, previous, following, _tail = st.columns([1, 1, 1, 1])
     with previous:
         if st.button("Previous", key="slide-prev", disabled=index <= 0):
             st.session_state.slide_index = index - 1
@@ -2025,6 +2012,15 @@ def _offer_deck(view: dict, scenario: dict) -> None:
         if st.button("Next", key="slide-next", disabled=index >= len(cards) - 1):
             st.session_state.slide_index = index + 1
             st.rerun()
+    payload = _deck_bytes(view, scenario)
+    if payload:
+        st.download_button(
+            "Download deck (.pptx)",
+            data=payload,
+            file_name="exec_deck.pptx",
+            mime="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            key="download-deck",
+        )
 
 
 def _deck_bytes(view: dict, scenario: dict) -> bytes | None:
@@ -2147,7 +2143,7 @@ def _render_closeout_charts(view: dict, scenario: dict, week: int) -> None:
             go_no_go,
             plan_table_rows,
             schedule,
-            swimlane_markdown,
+            swimlane_html,
             wbs_csv,
         )
         from invalid_agent.ui.chrome import plain_gate
@@ -2181,7 +2177,7 @@ def _render_closeout_charts(view: dict, scenario: dict, week: int) -> None:
         key=_widget_key(week, "closeout", "plan"),
     )
     st.subheader("Owners by week")
-    st.markdown(swimlane_markdown(plan, story_week, full_names=True))
+    st.html(swimlane_html(plan, story_week))
     st.subheader("Dependencies")
     st.plotly_chart(
         dependency_figure(plan),
