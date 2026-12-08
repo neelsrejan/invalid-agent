@@ -5,7 +5,7 @@ from pathlib import Path
 
 from pptx import Presentation
 
-from invalid_agent.artifacts.deck import write_deck
+from invalid_agent.artifacts.deck import slide_cards, slide_html, write_deck
 from invalid_agent.ui.plain import PUBLIC_BANNER
 
 
@@ -50,6 +50,25 @@ def _slide_text(path: Path) -> str:
             if shape.has_text_frame:
                 chunks.append(shape.text_frame.text)
     return "\n".join(chunks)
+
+
+def test_slide_frame_keeps_the_card_and_draws_the_range():
+    facts = _facts()
+    facts["rate_pct"] = 2.63
+    facts["ci_low_pct"] = 2.19
+    facts["ci_high_pct"] = 3.16
+    facts["k"] = 111
+    facts["n"] = 4221
+    cards = slide_cards(facts)
+    assert len(cards) == 8
+    frame = slide_html(cards[1], 1, len(cards), facts)
+    assert "padding-top:56.25%" in frame
+    assert "Executive summary" in frame
+    assert "2.63%" in frame
+    assert "2.19%" in frame
+    assert "3.16%" in frame
+    assert "2 / 8" in frame
+    assert "Share of reports" in frame
 
 
 def test_ooi_deck_says_share_of_reports(tmp_path):

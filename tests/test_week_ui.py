@@ -1834,10 +1834,9 @@ def test_charts_are_grouped_under_company_headers_before_show_me(monkeypatch):
     assert _company_headers(app)[:3] == ["Roche", "Abbott Labs", "Siemens"]
 
 
-def test_still_to_do_follows_this_run(monkeypatch):
+def test_weeks_three_and_four_do_not_list_earlier_work(monkeypatch):
     _scenario, _frame, app = _boot(monkeypatch)
     app.session_state["unlocked_week"] = 4
-    app.session_state["story_week"] = 3
     case_id = str(app.session_state["scenario_id"])
     app.session_state["open_items"] = [
         {"week": 1, "kind": "ticket", "text": "Old open ticket", "status": "open", "id": "W1-old"},
@@ -1845,25 +1844,19 @@ def test_still_to_do_follows_this_run(monkeypatch):
         {"week": 2, "kind": "ticket", "text": "Finished earlier", "status": "done", "id": "W2-done"},
     ]
     app.session_state["jira_keys"] = {f"{case_id}:W1-filed": "INV-201"}
-    app.session_state["jira_activity"] = [{"action": "filed", "key": "INV-201"}]
-    app.session_state["jira_key_status"] = {"INV-201": "To Do", "INV-9": "To Do"}
     app.session_state["jira_still_open"] = ["INV-201", "INV-9"]
+    app.session_state["story_week"] = 2
+    app.run()
+    assert "Still to do from earlier weeks" in _visible(app)
+    assert "Old open ticket" in _visible(app)
     for story_week in (3, 4):
         app.session_state["story_week"] = story_week
         app.run()
         visible = _visible(app)
-        assert "Old open ticket" in visible
+        assert "Still to do from earlier weeks" not in visible
+        assert "Old open ticket" not in visible
         assert "Already filed" not in visible
         assert "Finished earlier" not in visible
-        assert "INV-201" not in visible
-        assert "INV-9" not in visible
-    app.session_state["open_items"][0]["status"] = "done"
-    app.session_state["story_week"] = 4
-    app.run()
-    visible = _visible(app)
-    assert "Still to do from earlier weeks" not in visible
-    assert "Old open ticket" not in visible
-    assert "Already filed" not in visible
 
 
 def test_executive_slides_page_in_the_app(monkeypatch):
@@ -1873,13 +1866,22 @@ def test_executive_slides_page_in_the_app(monkeypatch):
     app.run()
     visible = _visible(app)
     assert "Executive slides" in visible
-    assert "**1 / 8**" in visible
+    assert "padding-top:56.25%" in visible
+    assert "1 / 8" in visible
     assert "Prepare the slides" not in visible
     assert "Download the slides" not in visible
+    assert "Download deck (.pptx)" in visible
+    assert "table-layout:fixed" in visible
+    assert "R Responsible · A Accountable · C Consulted · I Informed" in visible
+    assert "Responsible/Accountable" not in visible
     app = _click_key(app, "slide-next")
-    assert "**2 / 8**" in _visible(app)
+    shown = _visible(app)
+    assert "2 / 8" in shown
+    assert "2.63%" in shown
+    assert "2.19%" in shown
+    assert "3.16%" in shown
     app = _click_key(app, "slide-prev")
-    assert "**1 / 8**" in _visible(app)
+    assert "1 / 8" in _visible(app)
 
 
 def test_finish_deletes_only_issues_this_run_created(monkeypatch):

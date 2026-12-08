@@ -19,6 +19,7 @@ from invalid_agent.artifacts.controls import (
     raid_markdown,
     raci,
     schedule,
+    swimlane_html,
     swimlane_markdown,
     swimlane_mermaid,
     wbs_csv,
@@ -272,6 +273,11 @@ def test_change_log_and_go_line_stay_inside_the_story_week():
     later_lane = swimlane_markdown(later, 3)
     assert "Week 3" in later_lane
     assert "Week 4" not in later_lane
+    fitted = swimlane_html(_bad_lot(4)[0], 4)
+    assert "table-layout:fixed" in fitted
+    assert "Week 0" in fitted and "Week 4" in fitted
+    assert "Responsible/Accountable" not in fitted
+    assert "R Responsible · A Accountable · C Consulted · I Informed" in fitted
     later_raid = raid_markdown(later, later_risks, 3)
     assert "R4 is up." in later_raid
     assert "R5 is new." in later_raid

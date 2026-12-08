@@ -648,3 +648,52 @@ def downloads(
         ("Download the change log", "change_log.md", "text/markdown", change_log_markdown(history)),
     ]
     return [(label, name, mime, text.encode("utf-8")) for label, name, mime, text in rows]
+
+
+def swimlane_html(plan: dict[str, Any], week: int) -> str:
+    """Owners by week, fitted to the page. Cells are R/A/C/I, not the long names."""
+    import html
+
+    grid = raci(plan, week)
+    if not grid:
+        return '<p style="text-align:center;">No tasks are on the plan for this week.</p>'
+    weeks = list(grid)
+    owners = list(next(iter(grid.values())))
+    week_width = 78 / max(len(weeks), 1)
+    header = (
+        '<th style="width:22%;padding:8px 6px;text-align:center;color:#FFFFFF;'
+        'font-weight:700;word-wrap:break-word;">Owner</th>'
+        + "".join(
+            '<th style="width:{width:.2f}%;padding:8px 4px;text-align:center;color:#FFFFFF;'
+            'font-weight:700;">Week {slot}</th>'.format(width=week_width, slot=slot)
+            for slot in weeks
+        )
+    )
+    body = []
+    for owner in owners:
+        cells = "".join(
+            '<td style="padding:8px 4px;text-align:center;vertical-align:middle;'
+            'border-bottom:1px solid #E3E8EC;word-wrap:break-word;">{role}</td>'.format(
+                role=html.escape(grid[slot][owner])
+            )
+            for slot in weeks
+        )
+        body.append(
+            "<tr>"
+            '<td style="padding:8px 6px;text-align:center;vertical-align:middle;'
+            "border-bottom:1px solid #E3E8EC;word-wrap:break-word;overflow-wrap:anywhere;"
+            'hyphens:auto;">{owner}</td>{cells}</tr>'.format(owner=html.escape(owner), cells=cells)
+        )
+    return (
+        '<div style="width:100%;max-width:100%;margin:0 auto;overflow-x:hidden;">'
+        '<table style="width:100%;max-width:100%;margin:0 auto;table-layout:fixed;'
+        'border-collapse:collapse;text-align:center;background:#FFFFFF;color:#1C2830;">'
+        '<thead><tr style="background:#0B3A5B;">'
+        + header
+        + "</tr></thead><tbody>"
+        + "".join(body)
+        + "</tbody></table>"
+        '<p style="text-align:center;color:#5C6B73;font-size:0.9rem;margin:8px 0 0;">'
+        "R Responsible · A Accountable · C Consulted · I Informed"
+        "</p></div>"
+    )
